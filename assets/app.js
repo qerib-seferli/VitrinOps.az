@@ -1,0 +1,934 @@
+import { createClient, jsQR, QRCode } from './vendor.js';
+
+const API = 'https://nidckovpvqluzemkbuxn.supabase.co';
+const KEY = 'sb_publishable_UhQC5S2aI4z4QQchoyqfzw_x2XmNGV4';
+const root = document.querySelector('#app');
+const modal = document.querySelector('#modal');
+const toast = document.querySelector('#toast');
+const params = new URLSearchParams(location.search);
+const entry = params.get('mağaza') ?? params.get('store');
+const kiosk = params.get('feedback');
+const db = createClient(API, KEY,{auth:{storageKey:'vitrinops-session:'+(entry||'platform')}});
+const state = {
+  user: null, admin: false, role: null, store: null, stores: [], companies: [],
+  jobs: [], zones: [], people: [], presence: [], shifts: [], notifications: [], page: 'overview', filter: 'all',
+};
+const labels = {assigned:'Gözləyir',active:'İcradadır',review:'Yoxlamadadır',complete:'Tamamlanıb',late:'Gecikir'};
+const roles = { admin:'Platforma administratoru',owner:'Şirkət sahibi',manager:'Mağaza müdiri',lead:'Şöbə məsulu',worker:'İşçi' };
+const audit = {assigned:'Təyin edildi',start:'Başladı',finish:'Yoxlamaya göndərildi',approve:'Təsdiqləndi',return:'Düzəlişə qaytarıldı',handover:'Təhvil verildi',accept:'Təhvil qəbul edildi',extension:'Əlavə vaxt istədi',extend:'Əlavə vaxt təsdiqləndi',deny:'Əlavə vaxt rədd edildi',plan:'Planlaşdırıldı',in:'Növbəyə giriş',pause:'Fasilə başladı',resume:'Fasilədən qayıtdı',out:'Növbədən çıxış'};
+const quality = [{id:4,name:'Əla'},{id:3,name:'Yaxşı'},{id:2,name:'Orta'},{id:1,name:'Zəif'}];
+const plans = {trial:'Sınaq',active:'Aktiv',paused:'Dayandırılıb'};
+const kinds = ['Şöbə','Vitrin','Rəf','Kassa','Giriş','Divar','Soyuducu','Digər'];
+const departments = ['Meyvə-tərəvəz','Ət','Qastronom','Un məmulatları','İçkilər','Kassa','Təmizlik'];
+let realtime, refreshTimer, toastTimer, scanStream, scanFrame, gpsWatch, gpsSent = 0, sound, revision = 0, notificationStore;
+const own = () => state.people.find(person => person.uid === state.user?.id);
+const manage = () => ['admin','owner','manager'].includes(state.role);
+const openShift = () => state.shifts.find(shift => shift.uid === state.user?.id && shift.started && !shift.ended);
+const el = (selector, node = document) => node.querySelector(selector);
+const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const options = (rows, id, name, selected) => rows.map(row => `<option value="${html(row[id])}" ${String(row[id]) === String(selected) ? 'selected' : ''}>${html(row[name])}</option>`).join('');
+const stamp = value => value ? new Intl.DateTimeFormat('az-AZ',{dateStyle:'short',timeStyle:'short'}).format(new Date(value)) : '—';
+const localDate = value => {
+  const date = new Date(value);
+  return new Date(date - date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+};
+const seconds = total => [Math.floor(total/3600),Math.floor(total/60)%60,total%60].map(n=>String(n).padStart(2,'0')).join(':');
+const shopMedia = path => path ? db.storage.from('vo-brand').getPublicUrl(path).data.publicUrl : '';
+const badge = value => `<span class="pill" data-status="${value}">${labels[value]}</span>`;
+const statusOf = job => job.status !== 'complete' && Date.parse(job.due)<Date.now() ? 'late' : job.status;
+const planMedia=new Map();
+const findZone = id => state.zones.find(zone => zone.id === id);
+const person = uid => state.people.find(member => member.uid === uid);
+const personName = uid => person(uid)?.name ?? '—';
+const input = (label,name,value='',type='text',more='') => `<label>${label}<input type="${type}" name="${name}" value="${html(value)}" ${more}></label>`;
+const note = (name,label='Qeyd',value='') => `<label>${label}<textarea name="${name}" maxlength="2500" required>${html(value)}</textarea></label>`;
+const select = (label,name,content,more='') => `<label>${label}<select name="${name}" ${more}>${content}</select></label>`;
+const errorOf = response => {
+  if (response.error) throw new Error(response.error.message);
+  return response.data;
+};
+const rpc = async (name,args={}) => errorOf(await db.rpc(name,args));
+const rows = async query => errorOf(await query) ?? [];
+function flash(message) {
+  toast.textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.textContent='',5500);
+}
+function fail(error) {
+  flash(error?.message || 'Əməliyyat tamamlanmadı');
+}
+function theme(value = localStorage.getItem('vo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) {
+  document.documentElement.dataset.theme=value;
+  localStorage.setItem('vo-theme',value);
+}
+function installBrand(store) {
+  const slug=store?.slug || entry;
+  if(!slug || !navigator.serviceWorker?.controller) return;
+  const url=new URL('./',location.href);
+  url.searchParams.set('pwa-manifest',slug);
+  el('link[rel=manifest]').href=url.href;
+  if(store?.logo) el('link[rel=apple-touch-icon]').href=shopMedia(store.logo);
+}
+function branding(store) {
+  installBrand(store);
+  const brand=store?.color || '#2563eb';
+  const [red,green,blue]=brand.slice(1).match(/.{2}/g).map(pair=>{
+    const value=parseInt(pair,16)/255;
+    return value<=.04045?value/12.92:((value+.055)/1.055)**2.4;
+  });
+  document.documentElement.style.setProperty('--brand',brand);
+  document.documentElement.style.setProperty('--brand-ink',.2126*red+.7152*green+.0722*blue>.18?'#0b1423':'#ffffff');
+  document.documentElement.style.setProperty('--accent',store?.accent || '#f97316');
+  document.title=store ? `${store.name} · VitrinOps` : 'VitrinOps';
+}
+function dialog(title,body) {
+  stopScan();
+  modal.innerHTML=`<div class="stack"><div class="row between"><h2 id="modal-title">${html(title)}</h2><button type="button" data-action="close" aria-label="Bağla">✕</button></div>${body}</div>`;
+  if(!modal.open) modal.showModal();
+}
+function editor(title,body,save,label='Yadda saxla') {
+  dialog(title,`<form class="stack" id="edit">${body}<button class="primary">${label}</button></form>`);
+  bindForm(el('#edit'), async values => {
+    const keep = await save(values);
+    if (keep !== false) modal.close();
+  });
+}
+function bindForm(form,handler) {
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const button=el('button[type=submit],button:not([type])',form);
+    if(button?.disabled) return;
+    if(button) button.disabled=true;
+    try { await handler(new FormData(form)); } catch(error) { fail(error); }
+    finally { if(button) button.disabled=false; }
+  });
+}
+const value = (form,key) => String(form.get(key) ?? '').trim();
+const nullable = (form,key) => value(form,key) || null;
+const number = (form,key) => value(form,key) === '' ? null : Number(form.get(key));
+const date = (form,key) => new Date(String(form.get(key))).toISOString();
+async function edge(body) {
+  const session=errorOf(await db.auth.getSession()).session;
+  const response=await fetch(`${API}/functions/v1/vitrinops-admin`,{method:'POST',headers:{
+    'Content-Type':'application/json',apikey:KEY,Authorization:`Bearer ${session?.access_token ?? ''}`
+  },body:JSON.stringify(body)});
+  const data=await response.json();
+  if(!response.ok) throw new Error(data.error || 'Server əməliyyatı alınmadı');
+  return data;
+}
+function signin(brand) {
+  branding(brand);
+  const heading=brand?.name || 'VitrinOps';
+  root.innerHTML=`<main class="auth"><section class="card stack">
+    <img class="authmark" src="${html(shopMedia(brand?.logo) || './assets/vitrinops.webp')}" alt="${html(heading)}">
+    ${brand?.banner ? `<img class="banner" src="${html(shopMedia(brand.banner))}" alt="">` : ''}
+    <div class="stack"><h1>${html(heading)}</h1><p class="muted">İş hesabına daxil ol</p></div>
+    <form class="stack" id="signin">
+      ${brand ? input('Telefon nömrəsi','phone','','tel','autocomplete="username" required placeholder="+994 …"') : input('Administrator e-poçtu','email','','email','autocomplete="username" required')}
+      ${input('Şifrə','password','','password','autocomplete="current-password" required')}
+      <button class="primary">Daxil ol</button>
+    </form>
+    ${brand ? '<a href="./">Platforma administratoru</a>' : '<form class="row" id="shop-link"><label>Mağaza kodu<input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"></label><button>Mağazaya keç</button></form>'}
+  </section></main>`;
+  bindForm(el('#signin'),async form=>{
+    const email=brand ? `${brand.id}.${value(form,'phone').replace(/\D/g,'')}@staff.vitrinops.az` : value(form,'email');
+    errorOf(await db.auth.signInWithPassword({email,password:String(form.get('password'))}));
+    await boot();
+  });
+  if(el('#shop-link')) bindForm(el('#shop-link'), form=>{ location.search=new URLSearchParams({store:value(form,'slug')}); });
+}
+function passwordEditor(forced=false) {
+  editor(forced ? 'Müvəqqəti şifrəni dəyiş' : 'Şifrəni dəyiş',
+    input('Cari şifrə','current','','password','autocomplete="current-password" required') +
+    input('Yeni şifrə','password','','password','autocomplete="new-password" minlength="12" maxlength="72" required') +
+    input('Yeni şifrə təkrar','confirmation','','password','autocomplete="new-password" minlength="12" maxlength="72" required'),
+    async form=>{
+      if(form.get('password')!==form.get('confirmation')) throw new Error('Yeni şifrələr uyğun deyil');
+      await edge({action:'password',current:form.get('current'),password:form.get('password')});
+      await db.auth.signOut({scope:'local'});
+      await boot();
+      flash('Şifrə dəyişdi. Yeni şifrə ilə daxil ol.');
+    });
+}
+async function kioskPage() {
+  const store=entry?(await rpc('vo_brand',{slug_arg:entry}))[0]:null;
+  branding(store);
+  const reasons={service:'İşçi davranışı',queue:'Növbə',quality:'Məhsul keyfiyyəti',price:'Qiymət və ya çəki',other:'Digər'};
+  root.innerHTML=`<main class="auth"><section class="card stack">
+    <img class="authmark" src="${html(shopMedia(store?.logo)||'./assets/vitrinops.webp')}" alt="">
+    <h1>${html(store?.name||'Müştəri rəyi')}</h1><p>Xidmətimizdən razı qaldınız?</p>
+    <form id="kiosk-form" class="stack">
+      ${select('Seçim','score','<option value="yes">Bəli</option><option value="neutral">Orta</option><option value="no">Xeyr</option>')}
+      <div id="kiosk-reasons" hidden>${select('Səbəb','reason',options(Object.entries(reasons).map(([id,name])=>({id,name})),'id','name'))}</div>
+      <button class="primary">Rəyi göndər</button></form><p id="kiosk-result" role="status"></p>
+    </section></main>`;
+  const form=el('#kiosk-form');
+  const reasonsBox=el('#kiosk-reasons');
+  form.elements.score.onchange=()=>{reasonsBox.hidden=form.elements.score.value!=='no';};
+  bindForm(form,async data=>{
+    const v=value(data,'score');
+    await rpc('vo_feedback_submit',{k:kiosk,v,r:v==='no'?value(data,'reason'):null});
+    form.reset();
+    reasonsBox.hidden=true;
+    el('#kiosk-result').textContent='Rəyiniz üçün təşəkkür edirik.';
+  });
+}
+async function boot() {
+  if(kiosk) return kioskPage();
+  const session=errorOf(await db.auth.getSession()).session;
+  const brand=entry ? (await rpc('vo_brand',{slug_arg:entry}))[0] : null;
+  if(!session) {
+    state.user=null;
+    if(entry && !brand) flash('Mağaza kodu tapılmadı');
+    signin(brand);
+    return;
+  }
+  const {data:{user},error}=await db.auth.getUser();
+  if(error || !user) {
+    await db.auth.signOut({scope:'local'});
+    signin(brand);
+    return;
+  }
+  state.user=user;
+  if(user.app_metadata.vo_temporary) {
+    branding(brand);
+    root.innerHTML='<main class="auth"><section class="card stack"><h1>Şifrəni yenilə</h1><button class="primary" data-action="password">Müvəqqəti şifrəni dəyiş</button><button data-action="logout">Hesabdan çıx</button></section></main>';
+    passwordEditor(true);
+    return;
+  }
+  state.admin=await rpc('vo_admin');
+  await loadStores(brand?.id);
+  state.page=state.store ? 'overview' : 'stores';
+  await refresh();
+  subscribe();
+}
+async function loadStores(preferred) {
+  [state.stores,state.companies]=await Promise.all([rows(db.from('vo_stores').select('*').order('name')), rows(db.from('vo_companies').select('*').order('name'))]);
+  state.store=state.stores.find(s=>s.id===(preferred||state.store?.id)) || state.stores[0] || null;
+}
+async function storeJobs(store) {
+  const open=[];
+  for(let from=0;;from+=300) {
+    const batch=await rows(db.from('vo_jobs').select('*').eq('store',store).neq('status','complete').order('created',{ascending:false}).order('id').range(from,from+299));
+    open.push(...batch);
+    if(batch.length<300) break;
+  }
+  const closed=await rows(db.from('vo_jobs').select('*').eq('store',store).eq('status','complete').order('completed',{ascending:false}).limit(200));
+  return open.concat(closed);
+}
+async function refresh() {
+  const current=++revision;
+  if(!state.store) { state.role=null; render(); return; }
+  const s=state.store.id;
+  const [role,zones,people,jobs,shifts,presence,notices]=await Promise.all([
+    rpc('vo_role',{s}),rows(db.from('vo_zones').select('*').eq('store',s).order('department').order('name')),
+    rows(db.from('vo_members').select('*').eq('store',s).order('name')),
+    storeJobs(s),
+    rows(db.from('vo_shifts').select('*').eq('store',s).order('started',{ascending:false,nullsFirst:true}).limit(500)),
+    rows(db.from('vo_presence').select('*').eq('store',s)),
+    rows(db.from('vo_notifications').select('*').eq('store',s).order('created',{ascending:false}).limit(100)),
+  ]);
+  if(revision!==current || s!==state.store?.id) return;
+  const previous=state.notifications[0]?.id;
+  Object.assign(state,{role,zones,people,jobs,shifts,presence,notifications:notices});
+  if(notificationStore===s && notices[0]?.id>(previous??0) && !notices[0].seen) {
+    flash(notices[0].message);
+    playSound();
+  }
+  notificationStore=s;
+  if(gpsWatch!=null && (!openShift() || openShift().paused)) stopLocation(false);
+  render();
+}
+function subscribe() {
+  if(realtime) db.removeChannel(realtime);
+  realtime=db.channel(`vo-${crypto.randomUUID()}`);
+  for(const table of ['vo_jobs','vo_zones','vo_members','vo_presence','vo_shifts','vo_notifications','vo_stores','vo_companies']) {
+    realtime.on('postgres_changes',{schema:'public',table,event:'*'},()=>{
+      clearTimeout(refreshTimer);
+      refreshTimer=setTimeout(async()=>{
+        try {
+          if(['vo_stores','vo_companies'].includes(table)) await loadStores();
+          await refresh();
+        } catch(error) { fail(error); }
+      },180);
+    });
+  }
+  realtime.subscribe((status)=>{
+    if(status==='SUBSCRIBED') refresh().catch(fail);
+  });
+}
+function playSound() {
+  if(sound?.state!=='running') return;
+  const oscillator=sound.createOscillator(), gain=sound.createGain(), t=sound.currentTime;
+  oscillator.frequency.setValueAtTime(680,t);
+  oscillator.frequency.setValueAtTime(900,t+.10);
+  gain.gain.setValueAtTime(.12,t);
+  gain.gain.exponentialRampToValueAtTime(.001,t+.3);
+  oscillator.connect(gain).connect(sound.destination);
+  oscillator.start(t);
+  oscillator.stop(t+.31);
+}
+async function enableSound() {
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if(!Audio) throw new Error('Bu cihazda tətbiqdaxili səs dəstəklənmir');
+  sound ||= new Audio();
+  await sound.resume();
+  playSound();
+  flash('Tətbiqdaxili bildiriş səsi aktivdir');
+}
+const tabs = [
+  ['overview','İcmal','⌂'],['jobs','İşlər','☷'],['new','Yeni mövzu','＋'],['plan','Plan','▦'],
+  ['shifts','Növbə','◷'],['staff','Komanda','♙'],['stores','Mağazalar','▤'],
+];
+const action = (name,text,id='',klass='') => `<button type="button" class="${klass}" data-action="${name}" data-id="${html(id)}">${text}</button>`;
+function render() {
+  if(!state.user) return;
+  branding(state.store);
+  const unread=state.notifications.filter(n=>!n.seen).length;
+  const nav=tabs.filter(([id])=>id==='stores' ? state.admin || manage() || state.stores.length>1 : state.store && (id!=='staff' || manage()) && (id!=='new'||own()));
+  const mobile=nav.filter(([id])=>['jobs','new','plan','shifts'].includes(id) || (manage() && id==='overview') || (!state.store && id==='stores'));
+  const menu=list=>list.map(([id,title,icon])=>action('nav',`<span aria-hidden="true">${icon}</span> ${title}`,id,state.page===id?'active':'')).join('');
+  const logo=shopMedia(state.store?.logo)||'./assets/icon-128.png';
+  root.innerHTML=`<header class="top"><div class="row"><img class="mark" src="${html(logo)}" alt=""><strong class="shopname">${html(state.store?.name||'VitrinOps')}</strong></div>
+    <div class="row">${action('notifications',`<span>Bildirişlər</span>${unread?` <strong>${unread}</strong>`:''}`)}
+      ${action('profile','Profil')}</div></header>
+    <div class="shell"><nav class="menu" aria-label="Əsas naviqasiya">${menu(nav)}</nav>
+    <main class="content">${page()}</main></div>
+    <nav class="bottom" aria-label="Mobil naviqasiya">${menu(mobile)}</nav>`;
+  updateTimers();
+  if(state.page==='plan') { fillAvatars(root);fillPlanImage(root); }
+}
+function page() {
+  if(state.page==='stores' || !state.store) return storePage();
+  if(state.page==='jobs') return jobsPage();
+  if(state.page==='plan') return planPage();
+  if(state.page==='shifts') return shiftsPage();
+  if(state.page==='staff') return staffPage();
+  return overview();
+}
+function heading(title,subtitle,buttons='') {
+  return `<section class="row between"><div class="stack"><h1>${title}</h1><p class="muted">${subtitle}</p></div><div class="row">${buttons}</div></section>`;
+}
+function overview() {
+  const scope=manage()||state.role==='lead' ? state.jobs : state.jobs.filter(j=>[j.creator,j.assignee,j.reviewer].includes(state.user.id));
+  const counters=[['assigned','Gözləyir'],['active','İcradadır'],['review','Yoxlamadadır'],['late','Gecikir']];
+  return heading('İcmal',html(state.store.address||roles[state.role]||'Mağaza'),own()?action('new','Yeni mövzu','','primary'):'')+
+    `<section class="grid">${counters.map(([key,name])=>`<div class="card metric stack"><small>${name}</small><strong>${scope.filter(j=>key==='late'?statusOf(j)==='late':j.status===key).length}</strong></div>`).join('')}</section>
+    <section class="card stack"><div class="row between"><h2>Açıq tapşırıqlar</h2>${action('nav','Bütün işlər','jobs')}</div>${jobTable(scope.filter(j=>j.status!=='complete').slice(0,8))}</section>
+    ${manage()? `<section class="card stack"><h2>Komanda və mağaza</h2><div class="row">${action('nav','Komanda','staff')}${action('nav','Mağazalar','stores')}${action('feedback','Müştəri rəyi')}</div></section>`:''}`;
+}
+function visibleJobs() {
+  if(['admin','owner','manager','lead'].includes(state.role)) return state.jobs;
+  return state.jobs.filter(j=>[j.creator,j.assignee,j.reviewer].includes(state.user.id));
+}
+function jobsPage() {
+  const jobs=visibleJobs().filter(j=>state.filter==='all' || (state.filter==='late' ? statusOf(j)==='late' : j.status===state.filter));
+  return heading('Tapşırıqlar','Tapşırığın məsulunu, müddətini və vəziyyətini izlə.',own()?action('new','Yeni mövzu','','primary'):'')+
+    `<section class="card stack"><div class="row">${[['all','Hamısı'],...Object.entries(labels)].map(([key,title])=>action('filter',title,key,state.filter===key?'active':'')).join('')}</div>${jobTable(jobs)}</section>`;
+}
+function jobTable(jobs) {
+  if(!jobs.length) return '<p class="muted">Bu siyahıda tapşırıq yoxdur.</p>';
+  return `<div class="table"><table><thead><tr><th>Tapşırıq</th><th>Zona</th><th>İcraçı</th><th>Status</th><th>İcra vaxtı</th></tr></thead><tbody>${jobs.map(j=>
+    `<tr><td>${action('job',html(j.title),j.id,'ghost')}<br><small>${stamp(j.due)}</small></td><td>${html(findZone(j.zone)?.name||'—')}</td><td>${html(personName(j.assignee))}</td><td>${badge(statusOf(j))}</td><td>${timer(j)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function timer(j) {
+  return `<span data-timer="${j.elapsed}" data-start="${html(j.started||'')}">${seconds(j.elapsed)}</span>`;
+}
+function updateTimers() {
+  const now=Date.now();
+  for(const node of document.querySelectorAll('[data-timer]')) {
+    const started=Date.parse(node.dataset.start);
+    node.textContent=seconds(Number(node.dataset.timer)+(started?Math.max(0,Math.floor((now-started)/1000)):0));
+  }
+}
+async function compressed(file,maxSide,maxBytes) {
+  if(!file.size || file.size>25*1024*1024) throw new Error('Şəkil faylı 25 MB-dan kiçik olmalıdır');
+  const uri=URL.createObjectURL(file), image=new Image();
+  try {
+    image.src=uri;
+    await image.decode();
+    const ratio=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio));
+    canvas.height=Math.max(1,Math.round(image.naturalHeight*ratio));
+    const ctx=canvas.getContext('2d',{alpha:false});
+    ctx.fillStyle='#f5f8ff';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    for(const quality of [.84,.7,.54,.36,.22]) {
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+      if(blob?.size<=maxBytes) return blob;
+    }
+    throw new Error('Şəkli uyğun ölçüyə salmaq mümkün olmadı');
+  } finally { URL.revokeObjectURL(uri); }
+}
+async function upload(bucket,path,file,maxSide=1280,maxBytes=420000) {
+  const blob=await compressed(file,maxSide,maxBytes);
+  errorOf(await db.storage.from(bucket).upload(path,blob,{contentType:'image/jpeg',upsert:false}));
+  return path;
+}
+function newJob() {
+  if(!own()) throw new Error('Əvvəl mağazada şəxsi işçi hesabı yarat');
+  if(!state.zones.length) throw new Error('Əvvəl mağazaya zona əlavə et');
+  const s=state.store.id;
+  const people=state.people.filter(p=>p.enabled);
+  const reviewers=people.filter(p=>p.role!=='worker');
+  const assignment=state.role!=='worker' ? select('İcraçı','assignee',options(people,'uid','name'))+
+    select('Yoxlayan','reviewer',options(reviewers,'uid','name',state.user.id)) : '<p class="muted">Mövzu şöbə məsuluna yönləndiriləcək.</p>';
+  const photos=[];
+  editor('Yeni mövzu',input('Tapşırığın adı','title','','text','required minlength="2" maxlength="120"')+
+    select('Zona','zone',options(state.zones,'id','name'),'required')+assignment+
+    `<div class="grid">${input('Planlaşdırılan başlama','planned','','datetime-local')}${input('Son vaxt','due',localDate(Date.now()+60*60000),'datetime-local','required')}</div>`+
+    note('note')+`<section class="stack"><h2>İş yerinin fotosu</h2><small>Telefon kamerası ilə 1 və ya 2 foto çək.</small>
+    <div id="photo-previews" class="grid"></div><button type="button" id="photo-open">Kameranı aç</button>
+    <div id="photo-camera" class="stack" hidden><video playsinline muted></video><button type="button" id="photo-shot">Foto çək</button></div></section>`,
+    async form=>{
+      const id=crypto.randomUUID();
+      if(!photos.length) throw new Error('Ən az bir foto çək');
+      stopScan();
+      const paths=await Promise.all(photos.map(async photo=>{
+        const path=`${s}/${state.user.id}/${id}/${crypto.randomUUID()}.jpg`;
+        errorOf(await db.storage.from('vo-evidence').upload(path,photo,{contentType:'image/jpeg',upsert:false}));
+        return path;
+      }));
+      await rpc('vo_job_create',{i:id,s,z:value(form,'zone'),t:value(form,'title'),n:value(form,'note'),a:nullable(form,'assignee'),r:nullable(form,'reviewer'),d:date(form,'due'),p:paths,ps:value(form,'planned')?date(form,'planned'):null});
+      state.page='jobs'; await refresh(); flash('Mövzu yaradıldı');
+    },'Mövzunu göndər');
+  prepareEvidenceCamera(photos);
+}
+function prepareEvidenceCamera(photos) {
+  const camera=el('#photo-camera',modal), video=el('video',camera);
+  const previews=el('#photo-previews',modal), open=el('#photo-open',modal), shot=el('#photo-shot',modal);
+  const previewURLs=[];
+  const clear=()=>previewURLs.splice(0).forEach(url=>URL.revokeObjectURL(url));
+  function draw() {
+    clear();
+    previews.replaceChildren(...photos.map((blob,index)=>{
+      const frame=document.createElement('div'), image=new Image(), remove=document.createElement('button');
+      image.className='media';
+      image.alt=`İş yerinin fotosu ${index+1}`;
+      image.src=URL.createObjectURL(blob);
+      previewURLs.push(image.src);
+      remove.type='button'; remove.textContent='Şəkli sil';
+      remove.onclick=()=>{photos.splice(index,1);draw();};
+      frame.append(image,remove);
+      return frame;
+    }));
+    open.disabled=photos.length>=2;
+  }
+  modal.addEventListener('close',clear,{once:true});
+  open.onclick=async()=>{
+    if(!navigator.mediaDevices?.getUserMedia) return fail(new Error('Kamera üçün HTTPS tələb olunur'));
+    open.disabled=true;
+    try {
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});
+      if(!video.isConnected||!modal.open){stream.getTracks().forEach(track=>track.stop());return;}
+      scanStream=stream;
+      video.srcObject=stream;
+      camera.hidden=false;
+      await video.play();
+    } catch(error) {stopScan();camera.hidden=true;open.disabled=false;fail(error);}
+  };
+  shot.onclick=async()=>{
+    if(!video.videoWidth || photos.length>=2 || shot.disabled) return;
+    shot.disabled=true;
+    try {
+      const canvas=document.createElement('canvas'), ratio=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
+      canvas.width=Math.round(video.videoWidth*ratio);canvas.height=Math.round(video.videoHeight*ratio);
+      canvas.getContext('2d',{alpha:false}).drawImage(video,0,0,canvas.width,canvas.height);
+      let captured;
+      for(const quality of [.83,.67,.50,.34,.20]) {
+        captured=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+        if(captured?.size<=420000) break;
+      }
+      if(!captured||captured.size>420000) throw new Error('Foto ölçüsünü azaltmaq mümkün olmadı');
+      photos.push(captured);
+      stopScan();camera.hidden=true;draw();
+    } catch(error) {fail(error);} finally {shot.disabled=false;}
+  };
+}
+async function jobDetail(id) {
+  const job=state.jobs.find(j=>j.id===id);
+  if(!job) throw new Error('Tapşırıq tapılmadı');
+  const records=await rows(db.from('vo_history').select('*').eq('job',id).order('id'));
+  const photos=await Promise.all(job.photos.map(async path=>(await db.storage.from('vo-evidence').createSignedUrl(path,45)).data?.signedUrl));
+  const mine=job.assignee===state.user.id;
+  const controls=[];
+  if(mine && job.status==='assigned') {
+    controls.push(records.at(-1)?.action==='handover' ? action('accept','Təhvili qəbul et',id,'primary') : action('scan','QR oxut və başla',id,'primary'));
+  }
+  if(mine && job.status==='active') controls.push(action('finish','QR oxut və bitir',id,'primary'));
+  if(!mine && job.status==='review' && (job.reviewer===state.user.id || manage())) controls.push(action('approve','Təsdiqlə',id,'primary'),action('return','Düzəlişə qaytar',id));
+  if(['assigned','active'].includes(job.status)) {
+    if(manage()||state.role==='lead') controls.push(action('handover','Yönləndir / təhvil ver',id));
+    if(mine&&!job.requested_minutes) controls.push(action('extension','Əlavə vaxt istə',id));
+    if(job.requested_minutes&&(manage()||job.reviewer===state.user.id)) controls.push(action('extend','Vaxtı uzat',id),action('deny','Sorğunu rədd et',id));
+  }
+  dialog(job.title,`<div class="row">${badge(statusOf(job))}<span>${timer(job)}</span></div><p>${html(job.note)}</p>
+    <p class="muted">Zona · ${html(findZone(job.zone)?.name)}<br>İcraçı · ${html(personName(job.assignee))}<br>Yoxlayan · ${html(personName(job.reviewer))}<br>Planlaşdırılan başlama · ${stamp(job.planned_start)}<br>Son vaxt · ${stamp(job.due)}</p>
+    ${job.requested_minutes?`<p>Əlavə vaxt sorğusu · ${job.requested_minutes} dəqiqə</p>`:''}
+    ${job.self_quality?`<p>İcraçının öz qiyməti · ${quality.find(q=>q.id===job.self_quality)?.name}</p>`:''}
+    ${job.quality?`<p>Yoxlayanın qiyməti · ${quality.find(q=>q.id===job.quality)?.name}</p>`:''}
+    <div class="row">${controls.join('')}</div><div class="grid">${photos.filter(Boolean).map(src=>`<a href="${html(src)}" target="_blank" rel="noopener"><img class="media" src="${html(src)}" alt="Tapşırıq fotosu"></a>`).join('')}</div>
+    ${photos.some(Boolean)?'':'<small>Foto keçidi mövcud deyil. Tapşırıq fotoları 24 saat saxlanılır.</small>'}
+    <section class="stack"><h2>İş tarixçəsi</h2>${records.map(row=>`<div class="timeline"><strong>${audit[row.action]||html(row.action)}</strong> · ${html(personName(row.actor))}<br>
+    <small>${stamp(row.happened)}${row.note ? ' · '+html(row.note.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,uid=>person(uid)?.name||uid)) : ''}</small></div>`).join('')}</section>`);
+}
+async function step(job,act,extra={}) {
+  await rpc('vo_job_step',{i:job.id,v:job.version,act,...extra});
+  await refresh();
+  if(modal.open) modal.close();
+  flash(audit[act]);
+}
+function stopScan() {
+  if(scanFrame) cancelAnimationFrame(scanFrame);
+  scanFrame=null;
+  scanStream?.getTracks().forEach(track=>track.stop());
+  scanStream=null;
+}
+async function scanner(job,act,n='',amount=null) {
+  if(!navigator.mediaDevices?.getUserMedia) throw new Error('Kamera üçün HTTPS üzərindən daxil ol');
+  dialog('Zona QR kodu',`<p class="muted">Kameranı ${html(findZone(job.zone)?.name)} zonasının QR koduna tut.</p><video playsinline muted></video><p id="scan-message" role="status">Kamera açılır…</p>`);
+  const video=el('video',modal);
+  try {
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+    if(!modal.open||!video.isConnected) { stream.getTracks().forEach(track=>track.stop()); return; }
+    scanStream=stream;
+    video.srcObject=stream;
+    await video.play();
+    const canvas=document.createElement('canvas');
+    const context=canvas.getContext('2d',{willReadFrequently:true});
+    const message=el('#scan-message',modal);
+    const prefix='vitrinops:1:'+job.zone+':';
+    let lastRead=0, rejectedCode;
+    message.textContent='QR kodunu çərçivəyə gətir';
+    const read=async time=>{
+      if(!scanStream) return;
+      if(time-lastRead>150 && video.videoWidth) {
+        lastRead=time;
+        canvas.width=Math.min(video.videoWidth,680);
+        canvas.height=Math.round(video.videoHeight*canvas.width/video.videoWidth);
+        context.drawImage(video,0,0,canvas.width,canvas.height);
+        const pixels=context.getImageData(0,0,canvas.width,canvas.height);
+        const code=jsQR(pixels.data,pixels.width,pixels.height,{inversionAttempts:'dontInvert'})?.data;
+        if(code?.startsWith(prefix) && code!==rejectedCode) {
+          message.textContent='Kod yoxlanır…';
+          try { await step(job,act,{qr:code,n,amount}); return; }
+          catch(error) { rejectedCode=code; message.textContent=error.message+' Yenidən cəhd etmək üçün kameranı bağla.'; }
+        } else if(code && !code.startsWith(prefix)) message.textContent='Bu kod tapşırığın zonasına aid deyil.';
+      }
+      if(scanStream) scanFrame=requestAnimationFrame(read);
+    };
+    scanFrame=requestAnimationFrame(read);
+  } catch(error) {
+    stopScan();
+    throw new Error('Kamera açıla bilmədi. Brauzerin kamera icazəsini yoxla.');
+  }
+}
+
+function storePage() {
+  const companies=state.companies;
+  return heading('Mağazalar','Şirkətləri, filialları, görünüşü və abunələri idarə et.',state.admin?action('company','Yeni şirkət','','primary')+action('store-edit','Yeni mağaza'):'')+
+    (companies.length ? companies.map(c=>`<section class="card stack"><div class="row between"><div><h2>${html(c.name)}</h2><small>${plans[c.plan]} · ${html(c.monthly_fee)} AZN / ay ${c.paid_until?' · '+html(c.paid_until):''}</small></div>${state.admin?action('company','Abunə və şirkət',c.id):''}</div>
+    ${state.stores.filter(s=>s.company===c.id).map(s=>`<div class="row between"><span><strong>${html(s.name)}</strong><br><small>${html(s.address||s.slug)}</small></span><div class="row">${action('choose','Aç',s.id)}${action('store-edit','Düzəliş',s.id)}${action('copy','Giriş linki',s.slug)}</div></div>`).join('')||'<p class="muted">Filial əlavə edilməyib.</p>'}</section>`).join('') :
+    `<section class="card stack">${state.stores.length ? state.stores.map(s=>action('choose',html(s.name),s.id)).join('') : '<p>Hesabına mağaza bağlanmayıb.</p>'}</section>`);
+}
+function companyEditor(id) {
+  const c=state.companies.find(row=>row.id===id);
+  editor(c?'Şirkət və abunə':'Yeni şirkət',
+    input('Şirkət adı','name',c?.name,'text','required')+
+    select('Abunə statusu','plan',options(Object.entries(plans).map(([id,name])=>({id,name})),'id','name',c?.plan))+
+    input('Ödənişin son tarixi','end',c?.paid_until,'date')+
+    input('Aylıq məbləğ (AZN)','fee',c?.monthly_fee??0,'number','min="0" step=".01" required'),
+    async f=>{
+      await rpc('vo_company_save',{i:id||null,n:value(f,'name'),p:value(f,'plan'),d:nullable(f,'end'),f:number(f,'fee')});
+      await loadStores(); render(); flash('Şirkət yadda saxlanıldı');
+    });
+}
+function storeEditor(id) {
+  const s=state.stores.find(row=>row.id===id);
+  if(!s&&!state.companies.length) throw new Error('Əvvəl şirkət yarat');
+  const brandInput=kind=>`<label>${kind==='logo'?'Mağaza loqosu':kind==='plan'?'Mövcud çertyoj (istəyə görə)':'Giriş banneri (7:3)'}<input type="file" name="${kind}" accept="image/*"></label>`;
+  editor(s?'Mağaza profili':'Yeni mağaza',
+    (s?'':select('Şirkət','company',options(state.companies,'id','name'))) +
+    input('Mağaza adı','name',s?.name,'text','required')+
+    input('Giriş kodu','slug',s?.slug,'text','pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"')+
+    input('Ünvan','address',s?.address)+input('Əlaqə telefonu','phone',s?.phone,'tel')+
+    `<div class="grid">${input('Əsas rəng','color',s?.color||'#2563eb','color')}${input('Vurğu rəngi','accent',s?.accent||'#f97316','color')}</div>`+
+    `<div class="grid">${input('En, metr','width',s?.width_m||20,'number','min="1" max="1000" step=".1" required')}${input('Dərinlik, metr','depth',s?.depth_m||14,'number','min="1" max="1000" step=".1" required')}</div>`+
+    `<div class="grid">${input('Plan mərkəzi · enlik','lat',s?.latitude,'number','min="-90" max="90" step="any"')}${input('Plan mərkəzi · uzunluq','lng',s?.longitude,'number','min="-180" max="180" step="any"')}</div>`+
+    (s?brandInput('logo')+brandInput('banner')+brandInput('plan'):'<small>Loqo və banneri filial yaradıldıqdan sonra əlavə etmək olar.</small>'),
+    async f=>{
+      const existing={logo:s?.logo??null,banner:s?.banner??null,plan:s?.plan_image??null};
+      if(s) for(const kind of ['logo','banner','plan']) {
+        const file=f.get(kind);
+        if(file?.size) existing[kind]=await upload(kind==='plan'?'vo-plans':'vo-brand',`${kind}/${s.id}/${crypto.randomUUID()}.jpg`,file,kind==='logo'?512:1280);
+      }
+      const chosen=await rpc('vo_store_save',{i:s?.id??null,c:s?.company||value(f,'company'),n:value(f,'name'),sl:value(f,'slug'),a:value(f,'address'),ph:value(f,'phone'),
+        co:value(f,'color'),ac:value(f,'accent'),lo:existing.logo,ba:existing.banner,pi:existing.plan,wm:number(f,'width'),dm:number(f,'depth'),lat:number(f,'lat'),lng:number(f,'lng')});
+      await loadStores(chosen); await refresh(); flash('Mağaza yadda saxlanıldı');
+    });
+}
+async function feedback(rotate=false) {
+  if(!manage()) throw new Error('Səlahiyyət yoxdur');
+  const s=state.store.id;
+  const token=await rpc('vo_feedback_link',{s,rotate});
+  const link=new URL('./',location.href);
+  link.searchParams.set('store',state.store.slug);
+  link.searchParams.set('feedback',token);
+  const since=new Date(Date.now()-30*86400000).toISOString();
+  const counters=await Promise.all(['yes','neutral','no'].map(async score=>{
+    const response=await db.from('vo_feedback').select('id',{count:'exact',head:true}).eq('store',s).eq('score',score).gte('created',since);
+    errorOf(response);return response.count;
+  }));
+  dialog('Müştəri rəyi',`<p>Son 30 gün · Bəli ${counters[0]} · Orta ${counters[1]} · Xeyr ${counters[2]}</p>
+  <p class="muted">Kassa ekranında rəy linkini aç. Rəy anonim saxlanılır.</p>
+  <p><a href="${html(link.href)}" target="_blank" rel="noopener">Müştəri ekranını aç</a></p>
+  <div class="row">${action('copy-link','Kassa linkini kopyala',link.href,'primary')}${action('feedback-rotate','Kassa linkini dəyiş','','danger')}</div>`);
+}
+function staffPage() {
+  return heading('Komanda','Mağaza üzrə şəxsi hesablar, vəzifələr və giriş.',action('staff-add','İşçi əlavə et','','primary'))+
+    `<section class="card table"><table><thead><tr><th>İşçi</th><th>Telefon</th><th>Vəzifə</th><th>İş nəticələri</th><th>Əməliyyat</th></tr></thead><tbody>${state.people.map(p=>
+      `<tr><td>${html(p.name)}</td><td>${html(p.phone)}</td><td>${html(p.title||roles[p.role])}</td><td>${action('performance','Göstəricilər',p.uid)}</td><td class="row">${action('staff-edit','Düzəliş',p.uid)}${action('staff-reset','Şifrə təyin et',p.uid)}</td></tr>`).join('')}</tbody></table>${state.people.length?'':'<p class="muted">Hesab əlavə olunmayıb.</p>'}</section>`;
+}
+async function performance(uid) {
+  const member=person(uid);
+  const jobs=await rows(db.from('vo_jobs').select('id,title,status,elapsed,quality,due,completed').eq('store',state.store.id).eq('assignee',uid).order('created',{ascending:false}).limit(500));
+  const finished=jobs.filter(j=>j.status==='complete');
+  const onTime=finished.filter(j=>Date.parse(j.completed)<=Date.parse(j.due)).length;
+  const rated=finished.filter(j=>j.quality);
+  const mean=rated.length?(rated.reduce((sum,j)=>sum+j.quality,0)/rated.length).toFixed(1):'—';
+  dialog(member.name,`<p>Son ${jobs.length} tapşırıq · Tamamlanıb ${finished.length} · Vaxtında ${onTime}</p>
+   <p>Yoxlama üzrə orta qiymət · ${mean}/4 · ${rated.length} yoxlama</p>
+   <div class="stack scroll">${finished.map(j=>`<p class="timeline">${html(j.title)}<br><small>${seconds(j.elapsed)} · ${stamp(j.completed)}</small></p>`).join('')}</div>`);
+}
+function staffEditor(id) {
+  const p=person(id);
+  const allowed=state.role==='admin'?['owner','manager','lead','worker']:state.role==='owner'?['manager','lead','worker']:['lead','worker'];
+  editor(p?'İşçi profili':'Yeni işçi hesabı',
+    input('Ad və soyad','name',p?.name,'text','required maxlength="120"')+
+    input('Telefon nömrəsi','phone',p?.phone,'tel',p?'readonly':'required placeholder="+994 …"')+
+    input('Vəzifə','title',p?.title,'text','maxlength="80"')+
+    select('Sistem rolu','role',options(allowed.map(id=>({id,name:roles[id]})),'id','name',p?.role||'worker'))+
+    (p?'':input('Müvəqqəti şifrə','password','','password','required minlength="12" maxlength="72"')),
+    async f=>{
+      await edge({action:p?'edit_staff':'create_staff',store:state.store.id,uid:p?.uid,name:value(f,'name'),phone:value(f,'phone'),title:value(f,'title'),role:value(f,'role'),password:f.get('password')});
+      await refresh(); flash('İşçi hesabı yadda saxlanıldı');
+    });
+}
+function shiftsPage() {
+  const active=openShift();
+  return heading('Növbə və fasilə','Giriş, çıxış və fasilə qeydləri.',manage()?action('shift-plan','Növbə planlaşdır'):'')+
+    (own()?`<section class="card stack"><h2>Mənim növbəm</h2>
+    <p>${active?active.paused?'Fasilədəsən · '+stamp(active.paused):'İşdəsən · '+stamp(active.started):'Aktiv növbə yoxdur'}</p>
+    <div class="row">${active ? action('shift',active.paused?'İşə qayıtdım':'Fasiləyə çıxıram',active.paused?'resume':'pause')+action('shift','Növbəni bitir','out') : action('shift','İşə başladım','in','primary')}
+    ${active && !active.paused ? action('location',gpsWatch==null?'Konumu paylaş':'Konumu dayandır') : ''}</div>
+    <small>Konum aktiv növbədə və tətbiq açıq olduqda paylaşılır.</small></section>`:'')+
+    `<section class="card stack"><h2>Növbələr</h2><div class="table"><table><thead><tr><th>İşçi</th><th>Plan</th><th>Giriş</th><th>Çıxış</th></tr></thead>
+    <tbody>${state.shifts.map(s=>`<tr><td>${action('shift-detail',html(personName(s.uid)),s.id,'ghost')}</td><td>${stamp(s.expected_start)} – ${stamp(s.expected_end)}</td><td>${stamp(s.started)}</td><td>${stamp(s.ended)}</td></tr>`).join('')}</tbody></table></div></section>`;
+}
+function shiftEditor(act) {
+  const title=audit[act];
+  if(act==='plan') {
+    editor('Növbə planlaşdır',select('İşçi','employee',options(state.people.filter(p=>p.enabled),'uid','name'),'required')+
+      input('Başlama vaxtı','start',localDate(Date.now()),'datetime-local','required')+
+      input('Bitmə vaxtı','end',localDate(Date.now()+8*3600000),'datetime-local','required')+
+      input('Qeyd','note'),async f=>{
+        await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note'),employee:value(f,'employee'),planned_start:date(f,'start'),planned_end:date(f,'end')});
+        await refresh(); flash('Növbə planlaşdırıldı');
+      });
+  } else editor(title,input('Qeyd və səbəb','note'),async f=>{
+    await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note')});
+    if(act==='pause'||act==='out') stopLocation(false);
+    await refresh(); flash(title);
+  },'Təsdiqlə');
+}
+async function shiftDetail(id) {
+  const events=await rows(db.from('vo_shift_events').select('*').eq('shift',id).order('id'));
+  dialog('Növbə tarixçəsi',events.map(item=>`<p class="timeline">${audit[item.action]} · ${stamp(item.happened)}${item.note?' · '+html(item.note):''}</p>`).join('')||'<p>Qeyd yoxdur.</p>');
+}
+function startLocation() {
+  if(!openShift() || openShift().paused || !navigator.geolocation) throw new Error('Konum üçün aktiv növbə və cihaz icazəsi tələb olunur');
+  const store=state.store.id;
+  gpsSent=0;
+  gpsWatch=navigator.geolocation.watchPosition(async location=>{
+    if(document.hidden || Date.now()-gpsSent<5500 || state.store?.id!==store) return;
+    gpsSent=Date.now();
+    const {latitude,longitude,accuracy}=location.coords;
+    try {await rpc('vo_location',{s:store,lat:latitude,lng:longitude,acc:accuracy});}
+    catch(error){fail(error);}
+  },error=>{ if(error.code===1) stopLocation(false); fail(new Error('Telefon konumu alınmadı')); },{enableHighAccuracy:true,maximumAge:5000,timeout:15000});
+  render();
+}
+function stopLocation(clear=true) {
+  if(gpsWatch!=null) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch=null;
+  if(clear&&state.store&&state.user) return rpc('vo_location',{s:state.store.id,lat:null,lng:null,acc:null});
+}
+function xy(lat,lng) {
+  const s=state.store;
+  if(s.latitude==null||s.longitude==null||lat==null||lng==null) return null;
+  const east=(lng-s.longitude)*111320*Math.cos(s.latitude*Math.PI/180);
+  const north=(lat-s.latitude)*110540;
+  return {x:50+100*east/s.width_m,y:50-100*north/s.depth_m};
+}
+function phonePin(p) {
+  if(!p.received || Date.now()-Date.parse(p.received)>30000 || p.accuracy>8) return null;
+  const point=xy(p.latitude,p.longitude);
+  if(!point || point.x<0 || point.x>100 || point.y<0 || point.y>100) return null;
+  return point;
+}
+function planPage() {
+  const jobs=visibleJobs();
+  const s=state.store;
+  return heading('Mağaza planı',`${html(s.name)} · ${s.width_m} × ${s.depth_m} m · Şimal yuxarıdadır`,manage()?action('zone-edit','Zona əlavə et','','primary'):'')+
+    `<section class="card stack"><div class="row">${Object.keys(labels).map(badge).join('')}</div>
+    <div class="plan" style="aspect-ratio:${Math.min(3,Math.max(.65,s.width_m/s.depth_m))}">
+    ${s.plan_image?`<img class="plan-bg" data-plan-image="${html(s.plan_image)}" alt="">`:''}
+    ${state.zones.map(z=>{
+      const list=jobs.filter(j=>j.zone===z.id);
+      const current=['late','active','review','assigned','complete'].find(status=>list.some(j=>statusOf(j)===status));
+      const occupied=state.presence.filter(p=>p.zone===z.id && !phonePin(p));
+      return `<div class="zone" data-status="${current||''}" style="left:${z.x}%;top:${z.y}%;width:${z.w}%;height:${z.h}%">
+        ${action('zone',html(z.name)+(list.length?' · '+list.length:''),z.id,'ghost')}
+        <div class="row">${occupied.slice(0,4).map(p=>action('presence',`<span data-avatar="${p.uid}" title="Son QR təsdiqi">QR</span>`,p.uid,'ghost')).join('')}</div></div>`;
+    }).join('')}
+    ${state.presence.map(p=>{
+      const point=phonePin(p);
+      return point ? `<button class="pin" data-action="presence" data-id="${p.uid}" aria-label="${html(personName(p.uid))} · təxmini konum" style="left:${point.x}%;top:${point.y}%"><span data-avatar="${p.uid}">◉</span></button>` : '';
+    }).join('')}</div>
+    <small>QR nişanı son təsdiqlənmiş zonadır. Telefon nişanı təxmini mövqedir və yalnız təzə, kifayət qədər dəqiq siqnalda görünür.</small>
+    <div class="row">${state.zones.map(z=>action('zone',html(z.name),z.id)).join('')}</div></section>`+
+    (manage()?`<section class="card stack"><h2>Komandanın konumu</h2><div class="row">${state.presence.map(p=>action('presence',html(personName(p.uid)),p.uid)).join('')||'<p class="muted">Zona və ya konum qeydi yoxdur.</p>'}</div></section>`:'');
+}
+async function fillAvatars(container) {
+  const markers=[...container.querySelectorAll('[data-avatar]')];
+  const byUser=new Map();
+  for(const marker of markers) {
+    const account=person(marker.dataset.avatar);
+    if(!account?.avatar) continue;
+    if(!byUser.has(account.uid)) byUser.set(account.uid,db.storage.from('vo-avatars').createSignedUrl(account.avatar,120));
+    const {data}=await byUser.get(account.uid);
+    if(data?.signedUrl&&marker.isConnected) marker.innerHTML=`<img class="avatar" src="${html(data.signedUrl)}" alt="${html(account.name)}">`;
+  }
+}
+function presence(uid) {
+  const p=state.presence.find(item=>item.uid===uid);
+  const account=person(uid);
+  if(!p||!account) return;
+  const job=state.jobs.find(j=>j.assignee===uid&&j.status==='active');
+  const age=p.received?Math.max(0,Math.round((Date.now()-Date.parse(p.received))/1000)):null;
+  const point=xy(p.latitude,p.longitude);
+  const outside=point && (point.x<-100*p.accuracy/state.store.width_m || point.x>100+100*p.accuracy/state.store.width_m ||
+    point.y<-100*p.accuracy/state.store.depth_m || point.y>100+100*p.accuracy/state.store.depth_m);
+  dialog(account.name,`<p><span data-avatar="${uid}"></span> ${html(account.title||roles[account.role])}</p>
+    <p>Cari iş · ${job?html(job.title)+' · '+timer(job):'—'}</p>
+    <p>Son QR təsdiqi · ${html(findZone(p.zone)?.name||'—')} · ${stamp(p.scanned)}</p>
+    <p>Telefon konumu · ${age===null?'Siqnal yoxdur':`${age} saniyə əvvəl · ±${Math.round(p.accuracy)} m`}</p>
+    ${age!==null&&age>30?'<small>Konum yenilənmir.</small>':outside?'<small>Telefon siqnalı filial sərhədindən kənarda görünür. Növbə statusu ayrıca yoxlanır.</small>':''}`);
+  fillAvatars(modal);
+}
+function zoneEditor(id) {
+  const z=findZone(id);
+  const leads=state.people.filter(p=>p.enabled&&p.role!=='worker');
+  editor(z?'Zona parametrləri':'Yeni zona',
+    input('Zona adı','name',z?.name,'text','required')+
+    input('Şöbə','department',z?.department,'text','required list="departments"')+
+    `<datalist id="departments">${departments.map(name=>`<option value="${name}"></option>`).join('')}</datalist>`+
+    select('Element','kind',options(kinds.map(name=>({name})),'name','name',z?.kind))+
+    select('Şöbə məsulu','lead','<option value="">Seçilməyib</option>'+options(leads,'uid','name',z?.lead))+
+    `<div class="stack"><small>Planda düzbucaqlı çək və ya aşağıdakı ölçüləri daxil et.</small>
+    <div id="zone-draw" class="plan editor-plan" style="aspect-ratio:${Math.min(3,Math.max(.65,state.store.width_m/state.store.depth_m))}">
+    ${state.store.plan_image?`<img class="plan-bg" data-plan-image="${html(state.store.plan_image)}" alt="">`:''}
+    ${state.zones.filter(item=>item.id!==z?.id).map(item=>`<div class="zone reference-zone" style="left:${item.x}%;top:${item.y}%;width:${item.w}%;height:${item.h}%">${html(item.name)}</div>`).join('')}
+    <div class="zone drawn-zone" id="drawn-zone"></div></div></div>`+
+    `<div class="grid">${[['Sol','x',z?.x??0],['Yuxarı','y',z?.y??0],['En','w',z?.w??25],['Hündürlük','h',z?.h??25]].map(([label,key,v])=>input(label+' (%)',key,v,'number','min="0" max="100" step=".1" required')).join('')}</div>`,
+    async f=>{
+      const zone=await rpc('vo_zone_save',{s:state.store.id,i:id||null,n:value(f,'name'),d:value(f,'department'),k:value(f,'kind'),px:number(f,'x'),py:number(f,'y'),pw:number(f,'w'),ph:number(f,'h'),l:nullable(f,'lead')});
+      await refresh();
+      await zoneCode(zone);
+      return false;
+    });
+  wireZoneDrawing();
+}
+async function fillPlanImage(container) {
+  const image=el('[data-plan-image]',container);
+  if(!image) return;
+  const path=image.dataset.planImage;
+  let cached=planMedia.get(path);
+  if(!cached||cached.until<Date.now()) {
+    cached={until:Date.now()+100000,request:db.storage.from('vo-plans').createSignedUrl(path,120)};
+    planMedia.set(path,cached);
+  }
+  const {data}=await cached.request;
+  if(data?.signedUrl&&image.isConnected) image.src=data.signedUrl;
+}
+function wireZoneDrawing() {
+  fillPlanImage(modal);
+  const drawing=el('#zone-draw',modal), zone=el('#drawn-zone',modal), form=el('#edit',modal);
+  const fields=['x','y','w','h'];
+  const sync=()=>{
+    [zone.style.left,zone.style.top,zone.style.width,zone.style.height]=fields.map(key=>Number(form.elements[key].value)+'%');
+  };
+  const point=event=>{
+    const bounds=drawing.getBoundingClientRect();
+    const cap=n=>Math.round(Math.max(0,Math.min(100,n))*10)/10;
+    return [cap(100*(event.clientX-bounds.left)/bounds.width),cap(100*(event.clientY-bounds.top)/bounds.height)];
+  };
+  let from;
+  drawing.addEventListener('pointerdown',event=>{
+    if(event.button!==0) return;
+    from=point(event);drawing.setPointerCapture(event.pointerId);
+  });
+  drawing.addEventListener('pointermove',event=>{
+    if(!from) return;
+    const to=point(event);
+    const coords=[Math.min(from[0],to[0]),Math.min(from[1],to[1]),Math.abs(from[0]-to[0]),Math.abs(from[1]-to[1])];
+    if(coords[2]<3||coords[3]<3) return;
+    fields.forEach((key,index)=>form.elements[key].value=coords[index].toFixed(1));
+    sync();
+  });
+  for(const name of ['pointerup','pointercancel']) drawing.addEventListener(name,()=>{from=null;});
+  fields.forEach(key=>form.elements[key].addEventListener('input',sync));
+  sync();
+}
+function zoneDetail(id) {
+  const z=findZone(id);
+  if(!z) return;
+  dialog(z.name,`<p class="muted">${html(z.department)} · ${html(z.kind)} · ${html(personName(z.lead))}</p>
+    ${manage()?`<div class="row">${action('zone-code','QR çap et',id,'primary')}${action('zone-edit','Düzəliş',id)}</div>`:''}
+    ${jobTable(visibleJobs().filter(j=>j.zone===id))}`);
+}
+async function zoneCode(id,rotate=false) {
+  const z=findZone(id);
+  const code=await rpc('vo_code',{s:state.store.id,z:id,rotate});
+  const src=await QRCode.toDataURL(code,{width:512,margin:5,errorCorrectionLevel:'H'});
+  dialog('Zona QR kodu',`<h2>${html(state.store.name)} · ${html(z.name)}</h2><p>${html(z.department)}</p>
+    <img class="qr" src="${src}" alt="${html(z.name)} QR kodu">
+    <div class="row no-print">${action('print','Çap et','','primary')}<a download="vitrinops-${id}.png" href="${src}">PNG yüklə</a>${action('rotate','Kodu yenilə',id,'danger')}</div>`);
+}
+
+function notifications() {
+  dialog('Bildirişlər',`<div class="row">${action('sound','Səsi aktiv et')}${action('seen','Hamısını oxundu et')}</div>
+    <div class="stack scroll">${state.notifications.map(n=>`<section class="card ${n.seen?'':'notification'}"><p>${html(n.message)}</p><small>${stamp(n.created)}</small> ${n.job?action('job','Bax',n.job):''}</section>`).join('')||'<p>Bildiriş yoxdur.</p>'}</div>`);
+}
+function profile() {
+  const p=own();
+  dialog('Profil',`<p><span data-avatar="${p?.uid||''}"></span> <strong>${html(p?.name||state.user.email)}</strong></p>
+    <p class="muted">${html(p?.title||roles[state.role]||roles.admin)}${p?.phone?' · +'+html(p.phone):''}</p>
+    <div class="row">${p?action('avatar','Profil şəklini dəyiş'):''}${action('password','Şifrəni dəyiş')}${action('theme',document.documentElement.dataset.theme==='dark'?'Açıq rejim':'Tünd rejim')}${action('sound','Bildiriş səsi')}</div>
+    <div class="row">${state.admin||manage()||state.stores.length>1?action('nav','Mağazalar','stores'):''}${manage()?action('nav','Komanda','staff'):''}${action('logout','Hesabdan çıx','','danger')}</div>`);
+  fillAvatars(modal);
+}
+function avatarEditor() {
+  editor('Profil şəkli','<label>Şəkil seç<input name="avatar" type="file" accept="image/*" required></label>',async f=>{
+    const s=state.store.id;
+    const path=await upload('vo-avatars',`${s}/${state.user.id}/${crypto.randomUUID()}.jpg`,f.get('avatar'),320,140000);
+    await rpc('vo_avatar',{s,p:path});
+    await refresh();
+    flash('Profil şəkli yeniləndi');
+  });
+}
+function changeJob(job,act) {
+  if(!job) throw new Error('Tapşırıq tapılmadı');
+  if(act==='handover') {
+    const candidates=state.people.filter(p=>p.enabled&&![job.assignee,job.reviewer].includes(p.uid));
+    editor('İşi təhvil ver',select('Yeni icraçı','assignee',options(candidates,'uid','name'),'required')+note('note','Təhvil səbəbi və qalan iş'),
+      f=>step(job,act,{target:value(f,'assignee'),n:value(f,'note')}),'Təhvili təsdiqlə');
+  } else if(act==='approve') {
+    editor('Nəticəni təsdiqlə',`<p>${html(job.title)}</p>`+select('İş keyfiyyəti','quality',options(quality,'id','name',3))+input('Yoxlama qeydi','note'),
+      f=>step(job,act,{n:value(f,'note'),amount:number(f,'quality')}),'Təsdiqlə');
+  } else if(act==='extension') {
+    editor('Əlavə vaxt istə',input('Dəqiqə','amount',5,'number','min="1" max="120" required')+note('note','Səbəb'),
+      f=>step(job,act,{n:value(f,'note'),amount:number(f,'amount')}),'Sorğunu göndər');
+  } else if(['extend','deny'].includes(act)) {
+    editor(act==='extend'?'Əlavə vaxtı təsdiqlə':'Əlavə vaxtı rədd et',note('note','Qərarın səbəbi'),f=>step(job,act,{n:value(f,'note')}),'Qərarı göndər');
+  } else {
+    editor(act==='finish'?'İşin nəticəsi':'Düzəlişə qaytar',note('note',act==='finish'?'Nəticə':'Düzəliş səbəbi')+(act==='finish'?select('Öz qiymətin','quality',options(quality,'id','name',3)):''),async f=>{
+      if(act==='finish') {await scanner(job,'finish',value(f,'note'),number(f,'quality'));return false;}
+      await step(job,act,{n:value(f,'note')});
+    },act==='finish'?'Kameranı aç':'Geri qaytar');
+  }
+}
+const handlers={
+  close:()=>modal.close(),
+  nav:id=>{
+    if(id==='new') return newJob();
+    if(modal.open) modal.close();
+    state.page=id; render();
+  },
+  filter:id=>{state.filter=id;render();},
+  company:companyEditor,'store-edit':storeEditor,
+  choose:async id=>{
+    if(gpsWatch!=null) await stopLocation();
+    state.page='overview'; state.notifications=[]; notificationStore=null;
+    await loadStores(id); await refresh();
+  },
+  copy:async slug=>{
+    const link=new URL('./',location.href);link.searchParams.set('store',slug);
+    dialog('Mağaza giriş linki',`<p class="link"><a href="${html(link.href)}">${html(link.href)}</a></p>${action('copy-link','Linki kopyala',link.href,'primary')}`);
+  },
+  'copy-link':async link=>{await navigator.clipboard.writeText(link);flash('Link kopyalandı');},
+  performance,
+  'staff-add':()=>staffEditor(),'staff-edit':staffEditor,
+  'staff-reset':uid=>editor('Müvəqqəti şifrə',input('Yeni müvəqqəti şifrə','password','','password','required minlength="12" maxlength="72"'),async f=>{
+    await edge({action:'reset_staff',store:state.store.id,uid,password:f.get('password')});flash('Müvəqqəti şifrə təyin edildi');
+  }),
+  'zone-edit':zoneEditor,zone:zoneDetail,'zone-code':id=>zoneCode(id),
+  rotate:id=>editor('QR kodunu yenilə','<p>Köhnə çap kodu deaktiv olacaq. Yeni kodu çap edib zonaya yerləşdir.</p>',async ()=>{
+    await zoneCode(id,true);return false;
+  },'Yeni QR yarat'),
+  print:()=>print(),presence,
+  'shift-plan':()=>shiftEditor('plan'),shift:shiftEditor,'shift-detail':shiftDetail,
+  location:async ()=>{if(gpsWatch==null) startLocation();else {await stopLocation();await refresh();}},
+  new:newJob,job:jobDetail,
+  scan:id=>scanner(state.jobs.find(j=>j.id===id),'start'),
+  finish:id=>changeJob(state.jobs.find(j=>j.id===id),'finish'),
+  approve:id=>changeJob(state.jobs.find(j=>j.id===id),'approve'),
+  return:id=>changeJob(state.jobs.find(j=>j.id===id),'return'),
+  extension:id=>changeJob(state.jobs.find(j=>j.id===id),'extension'),
+  extend:id=>changeJob(state.jobs.find(j=>j.id===id),'extend'),
+  deny:id=>changeJob(state.jobs.find(j=>j.id===id),'deny'),
+  accept:id=>step(state.jobs.find(j=>j.id===id),'accept'),
+  handover:id=>changeJob(state.jobs.find(j=>j.id===id),'handover'),
+  feedback:()=>feedback(),
+  'feedback-rotate':()=>editor('Kassa linkini dəyiş','<p>Əvvəlki keçid deaktiv olacaq.</p>',async ()=>{await feedback(true);return false;},'Yeni link yarat'),
+  profile,password:()=>passwordEditor(Boolean(state.user?.app_metadata.vo_temporary)),avatar:avatarEditor,
+  theme:()=>{theme(document.documentElement.dataset.theme==='dark'?'light':'dark');if(state.role||state.admin) profile();},
+  notifications,seen:async ()=>{if(state.store) await rpc('vo_seen',{s:state.store.id});await refresh();notifications();},
+  sound:enableSound,
+  logout:async ()=>{
+    if(gpsWatch!=null) await stopLocation().catch(()=>{});
+    if(realtime) await db.removeChannel(realtime);
+    realtime=null;
+    revision++;
+    if(modal.open) modal.close();
+    await db.auth.signOut({scope:'local'});
+    await boot();
+  },
+};
+document.addEventListener('click',async event=>{
+  const button=event.target.closest('button[data-action]');
+  if(!button || button.disabled) return;
+  const handler=handlers[button.dataset.action];
+  if(!handler) return;
+  try { await handler(button.dataset.id); } catch(error) { fail(error); }
+});
+modal.addEventListener('close',stopScan);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden) stopScan();
+  if(!document.hidden && state.user && !state.user.app_metadata.vo_temporary) refresh().catch(fail);
+});
+window.addEventListener('online',()=>{if(state.user) refresh().catch(fail);});
+setInterval(updateTimers,1000);
+setInterval(()=>{if(state.user&&state.page==='plan'&&!document.hidden) render();},15000);
+theme();
+boot().catch(error=>{
+  root.innerHTML='<main class="auth"><section class="card stack"><h1>VitrinOps</h1><p id="startup-error"></p><button id="retry">Yenidən yoxla</button></section></main>';
+  el('#startup-error').textContent=error.message || 'Supabase bağlantısını yoxla';
+  el('#retry').onclick=()=>location.reload();
+});
+if('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>installBrand(state.store));
+}
