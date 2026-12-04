@@ -1,6 +1,6 @@
-const cacheName = 'vitrinops-shell-1';
+const cacheName = 'vitrinops-shell-2';
 const files = ['./','./index.html','./assets/app.css','./assets/app.js','./assets/vendor.js','./assets/vitrinops.webp','./assets/icon-32.png','./assets/icon-180.png','./assets/icon-192.png','./assets/icon-512.png','./manifest.webmanifest'];
-self.addEventListener('install', event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(files))));
+self.addEventListener('install', event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(files)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const name of await caches.keys()) if (name.startsWith('vitrinops-shell-') && name !== cacheName) await caches.delete(name);
   await self.clients.claim();
