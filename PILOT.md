@@ -62,3 +62,12 @@ Meyvəçidə təyin edilmiş zona, son QR və GPS məlumatına ayrı bax. Zəif 
 **Qısa təklif mətni**
 
 VitrinOps mağazada tapşırıqları şöbə və işçi üzrə verir, QR ilə icranın başlanmasını və bitməsini qeyd edir, nəticə fotosunu və təsdiqi bir tarixçədə saxlayır. Meyvəçidə bir iş günü ərzində iki şöbə ilə sınaq keçirək. Sınağın sonunda işin təyinatdan təsdiqə qədər nə qədər rahat getdiyinə baxaq. Uyğun olsa, mağazanın ölçüsünə və ehtiyacına görə aylıq abunəni razılaşdıraq. Telefonla mağaza daxilində konum dəqiqliyini pilotda ayrıca ölçürük.
+
+## İkinci pilot düzəlişi
+
+Əvvəlki pilot SQL-i bazada tətbiq edilmiş olmalıdır. Bu paketdə SQL Editor-da **supabase/migrations/20261205_pilot_ui.sql** faylını bütöv işə sal. Sonra GitHub Pages kökündə **assets/app.js**, **assets/app.css** və **sw.js** fayllarını əvəz et. Dəyişən bu təlimatı da repoda yeniləyə bilərsən.
+
+- **En və dərinlik** metr ilə daxil edilir. 50 sm üçün 0,50 m yaz. Saxlanılmış zonaların faiz koordinatları qorunur. Boş zonanın silinməsi QR-ni də ləğv edir. Tapşırıq tarixçəsi olan zona qorunur.
+- **Məkan** üçün istifadəçi cihaz icazəsini verir. Aktiv növbədə, tətbiq açıqkən paylaşım başlaya bilər. Fasilə və çıxış paylaşımı dayandırır. Zəif siqnal və köhnə QR ayrıca şərh olunur.
+- **Quraşdırma** düyməsi brauzerin dəstəklədiyi pəncərəni açır və ya addımları göstərir. Bildiriş icazəsi tətbiq açıq sessiyada istifadə oluna bilər. Tam bağlı tətbiq üçün serverdən Web Push bu yeniləmənin hissəsi deyil.
+- **Yoxlama** ssenarisi: iki foto çək, önizləmədə böyüt, X ilə birini sil. Növbədə başlama və bitmə təqvimlərini bir-bir aç. Növbəyə başla, fasilə ver, qayıt və növbəni bitir. Sonra sınaq filialında 1 × 3 m boş zona yarat, planı yoxla və onu sil.

@@ -74,6 +74,48 @@ function theme(value = localStorage.getItem('vo-theme') || (matchMedia('(prefers
   document.documentElement.dataset.theme=value;
   localStorage.setItem('vo-theme',value);
 }
+let installEvent;
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+const appleMobile=()=>/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const installKey=()=>`vo-install-dismissed:${state.store?.slug||'platform'}`;
+window.addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();installEvent=event;
+  if(state.user) renderInstall();
+});
+window.addEventListener('appinstalled',()=>{installEvent=null;sessionStorage.setItem(installKey(),'1');renderInstall();});
+function renderInstall() {
+  const previous=el('.install-card');
+  const shop=state.store;
+  if(!state.user||!shop||standalone()||sessionStorage.getItem(installKey())) {previous?.remove();return;}
+  if(previous?.dataset.store===shop.slug) return;
+  previous?.remove();
+  const box=document.createElement('aside');box.className='install-card';box.dataset.store=shop.slug;
+  const logo=shopMedia(mediaPath(shop.logo))||'./assets/icon-64.png';
+  box.innerHTML=`<img src="${html(logo)}" alt=""><span><strong>${html(shop.name)} VitrinOPS</strong><br><small>Tətbiqi əsas ekrana əlavə et</small></span>${action('install','Quraşdır')}${action('dismiss-install','×')}`;
+  el('[data-action=dismiss-install]',box).setAttribute('aria-label','Quraşdırma təklifini bağla');
+  document.body.append(box);
+}
+async function installApp() {
+  if(installEvent&&!appleMobile()){
+    const event=installEvent;installEvent=null;
+    await event.prompt();
+    await event.userChoice;
+    sessionStorage.setItem(installKey(),'1');renderInstall();
+    return;
+  }
+  dialog('Tətbiqi quraşdır',`<p>${appleMobile()?'Safari-də Paylaş → Əsas ekrana əlavə et seç.':'Brauzer menyusunda Tətbiqi quraşdır və ya Əsas ekrana əlavə et seçimini aç.'}</p>`);
+}
+async function requestNotifications() {
+  if(!('Notification' in window)){flash(appleMobile()?'Bildiriş üçün tətbiqi Safari-dən əsas ekrana əlavə edib oradan aç.':'Bu brauzer cihaz bildiriş icazəsini dəstəkləmir.');return;}
+  const permission=await Notification.requestPermission();
+  flash(permission==='granted'?'Cihaz bildiriş icazəsi açıqdır.':permission==='denied'?'Bildiriş icazəsi bağlıdır. Brauzer ayarlarına bax.':'Bildiriş icazəsi gözləyir.');
+}
+function askLocation() {
+  if(openShift()&&!openShift().paused) return gpsWatch==null?startLocation():flash('Məkan paylaşımı açıqdır');
+  if(!navigator.geolocation) throw new Error('Cihazda məkan xidməti mövcud deyil');
+  navigator.geolocation.getCurrentPosition(()=>flash('Məkan icazəsi açıqdır. Paylaşım növbə başlayanda işləyəcək.'),
+    error=>flash(error.code===1?'Cihazın sayt ayarlarında məkan icazəsini aç.':'Məkan siqnalı alınmadı.'),{timeout:15000});
+}
 function installBrand(store) {
   const slug=store?.slug || entry;
   if(!slug || !navigator.serviceWorker?.controller) return;
@@ -102,6 +144,37 @@ function dialog(title,body) {
   if(!modal.open) modal.showModal();
   dressChoices(modal);
 }
+let floating;
+function overlay(panel,title,anchor,restore=()=>{}) {
+  floating?.close();
+  const layer=document.createElement('dialog');
+  layer.className='vo-overlay';
+  layer.setAttribute('aria-label',title);
+  const close=document.createElement('button');
+  close.type='button';close.className='overlay-close';close.textContent='×';close.setAttribute('aria-label','Bağla');
+  close.onclick=()=>layer.close();
+  layer.append(close,panel);
+  document.body.append(layer); floating=layer;
+  layer.addEventListener('close',()=>{
+    restore();layer.remove();
+    if(floating===layer) floating=null;
+    if(anchor?.isConnected) anchor.focus({preventScroll:true});
+  },{once:true});
+  layer.showModal();
+  close.focus({preventScroll:true});
+  return layer;
+}
+function zoomPhoto(src,anchor) {
+  const img=new Image();
+  img.alt='Böyüdülmüş foto';img.src=src;img.className='photo-large';
+  overlay(img,'Foto',anchor).classList.add('photo-overlay');
+}
+function floatDetails(widget,summary,panel,title) {
+  summary.addEventListener('click',event=>{
+    event.preventDefault();
+    overlay(panel,title,summary,()=>widget.append(panel));
+  });
+}
 function dressChoices(container) {
   for(const field of container.querySelectorAll('select')) {
     const label=field.parentElement;
@@ -121,16 +194,17 @@ function dressChoices(container) {
       button.type='button';button.textContent=option.textContent;button.value=option.value;button.disabled=option.disabled;
       button.onclick=()=>{
         field.value=button.value;field.dispatchEvent(new Event('change',{bubbles:true}));
-        widget.open=false;summary.focus();
+        floating?.close();
       };
       list.append(button);
     }
     widget.append(summary,list);
+    floatDetails(widget,summary,list,caption);
     widget.addEventListener('toggle',()=>{
       if(widget.open) for(const other of container.querySelectorAll('.choice[open]')) if(other!==widget) other.open=false;
     });
     widget.addEventListener('keydown',event=>{
-      if(event.key==='Escape'&&widget.open){event.preventDefault();event.stopPropagation();widget.open=false;summary.focus();}
+      if(event.key==='Escape'&&widget.open){event.preventDefault();event.stopPropagation();floating?.close();}
     });
     field.classList.add('choice-native');field.tabIndex=-1;
     field.addEventListener('change',update);update();
@@ -142,7 +216,7 @@ function editor(title,body,save,label='Yadda saxla') {
   dialog(title,`<form class="stack" id="edit">${body}<button class="primary">${label}</button></form>`);
   for(const field of modal.querySelectorAll('[data-local-date]')) {
     const iso=field.value;
-    field.value=iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4)+' '+iso.slice(11);
+    field.value=iso ? iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4)+' '+iso.slice(11):'';
     field.placeholder='gg.aa.iiii ss:dd';
     field.pattern='[0-9]{2}\\.[0-9]{2}\\.[0-9]{4} [0-9]{2}:[0-9]{2}';
     calendar(field);
@@ -160,17 +234,18 @@ function calendar(field) {
   const panel=document.createElement('div');
   details.append(summary,panel);
   field.after(details);
+  floatDetails(details,summary,panel,'Tarix və saat');
   let month;
   const draw=()=>{
     const y=month.getFullYear(), m=month.getMonth();
     const days=new Date(y,m+1,0).getDate();
     const blanks=(new Date(y,m,1).getDay()+6)%7;
-    panel.innerHTML=`<div class="row between"><button type="button" data-month="-1" aria-label="Əvvəlki ay">‹</button><strong>${month.toLocaleDateString('az-AZ',{month:'long',year:'numeric'})}</strong><button type="button" data-month="1" aria-label="Növbəti ay">›</button></div><div class="calendar-days">${['B.e','Ç.a','Ç','C.a','C','Ş','B'].map(d=>`<small>${d}</small>`).join('')}${'<span></span>'.repeat(blanks)}${Array.from({length:days},(_,i)=>`<button type="button" data-day="${i+1}">${i+1}</button>`).join('')}</div><label>Saat (24 saat)<input class="calendar-time" type="text" value="${html(field.value.slice(-5))}" placeholder="08:30"></label>`;
+    panel.innerHTML=`<div class="row between"><button type="button" data-month="-1" aria-label="Əvvəlki ay">‹</button><strong>${month.toLocaleDateString('az-AZ',{month:'long',year:'numeric'})}</strong><button type="button" data-month="1" aria-label="Növbəti ay">›</button></div><div class="calendar-days">${['B.e','Ç.a','Ç','C.a','C','Ş','B'].map(d=>`<small>${d}</small>`).join('')}${'<span></span>'.repeat(blanks)}${Array.from({length:days},(_,i)=>`<button type="button" data-day="${i+1}">${i+1}</button>`).join('')}</div><label>Saat (24 saat)<input class="calendar-time" type="text" value="${html(el('.calendar-time',panel)?.value||field.value.slice(-5)||localDate(Date.now()).slice(-5))}" placeholder="08:30"></label>`;
   };
   summary.addEventListener('click',()=>{
-    if(!details.open) {
+    {
       const [d,m,y]=field.value.split(/[. ]/);
-      month=new Date(Number(y)||new Date().getFullYear(),Number(m)-1||0,1);draw();
+      month=y?new Date(Number(y),Number(m)-1,1):new Date();draw();
     }
   });
   panel.addEventListener('click',event=>{
@@ -181,7 +256,7 @@ function calendar(field) {
       const time=el('.calendar-time',panel).value.trim();
       if(!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)){flash('Saatı ss:dd formatında yaz');return;}
       field.value=String(button.dataset.day).padStart(2,'0')+'.'+String(month.getMonth()+1).padStart(2,'0')+'.'+month.getFullYear()+' '+time;
-      details.open=false;field.focus();
+      floating?.close();
     }
   });
 }
@@ -280,7 +355,7 @@ async function boot() {
   const session=errorOf(await db.auth.getSession()).session;
   const brand=entry ? (await rpc('vo_brand',{slug_arg:entry}))[0] : null;
   if(!session) {
-    state.user=null;
+    state.user=null;renderInstall();
     if(entry && !brand) flash('Mağaza kodu tapılmadı');
     signin(brand);
     return;
@@ -302,6 +377,11 @@ async function boot() {
   await loadStores(brand?.id);
   state.page=state.admin || !state.store ? 'stores' : 'overview';
   await refresh();
+  if(openShift()&&!openShift().paused&&navigator.permissions&&gpsWatch==null){
+    navigator.permissions.query({name:'geolocation'}).then(permission=>{
+      if(permission.state==='granted'&&openShift()&&!openShift().paused&&gpsWatch==null) startLocation();
+    }).catch(()=>{});
+  }
   if(state.role==='worker'){state.page='jobs';render();}
   subscribe();
 }
@@ -337,12 +417,15 @@ async function refresh() {
   if(notificationStore===s && notices[0]?.id>(previous??0) && !notices[0].seen) {
     flash(notices[0].message);
     playSound();
+    if(document.hidden&&window.Notification?.permission==='granted'){
+      navigator.serviceWorker?.getRegistration().then(registration=>registration?.showNotification(`${state.store.name} VitrinOPS`,{body:notices[0].message,icon:shopMedia(mediaPath(state.store.logo))||'./assets/icon-192.png'})).catch(()=>{});
+    }
   }
   notificationStore=s;
   if(gpsWatch!=null && (!openShift() || openShift().paused)) stopLocation(false);
   render();
   const detail=modal.open&&state.jobs.find(job=>job.id===modal.dataset.job);
-  if(detail&&String(detail.version)!==modal.dataset.jobVersion) jobDetail(detail.id,true).catch(fail);
+  if(detail&&!floating?.open&&String(detail.version)!==modal.dataset.jobVersion) jobDetail(detail.id,true).catch(fail);
 }
 function subscribe() {
   if(realtime) db.removeChannel(realtime);
@@ -409,6 +492,7 @@ function render() {
     <div class="shell"><nav class="menu" aria-label="Əsas naviqasiya">${menu(nav)}</nav>
     <main class="content">${page()}</main></div>
     <nav class="bottom" aria-label="Mobil naviqasiya">${menu(mobile)}</nav>`;
+  renderInstall();
   updateTimers();
   fillAvatars(el('.top',root));
   if(state.page==='plan') {
@@ -525,7 +609,7 @@ function newJob() {
   const photos=[];
   editor(state.role==='worker'?'Yeni mövzu':'Tapşırıq təyin et',input('Tapşırığın adı','title','','text','required minlength="2" maxlength="120"')+
     select('Zona','zone',options(state.zones.map(z=>({...z,label:`${z.department} · ${z.name}`})),'id','label'),'required')+assignment+
-    `<div class="grid">${input('Planlaşdırılan başlama','planned','','datetime-local')}${input('Son vaxt','due',localDate(Date.now()+60*60000),'datetime-local','required')}</div>`+
+    `<div class="grid">${input('Planlaşdırılan başlama','planned','','text','data-local-date')}${input('Son vaxt','due',localDate(Date.now()+60*60000),'text','required data-local-date')}</div>`+
     note('note')+(state.role==='worker'?cameraFields():''),
     async form=>{
       if(state.role!=='worker'&&value(form,'assignee')===value(form,'reviewer')) throw new Error('İcraçı və yoxlayan fərqli olmalıdır');
@@ -557,13 +641,15 @@ function prepareEvidenceCamera(photos) {
     clear();
     previews.replaceChildren(...photos.map((blob,index)=>{
       const frame=document.createElement('div'), image=new Image(), remove=document.createElement('button');
+      frame.className='photo-frame';
+      const show=document.createElement('button');show.type='button';show.className='photo-open';
       image.className='media';
       image.alt=`İş yerinin fotosu ${index+1}`;
       image.src=URL.createObjectURL(blob);
       previewURLs.push(image.src);
-      remove.type='button'; remove.textContent='Şəkli sil';
+      remove.type='button';remove.className='photo-remove';remove.textContent='×';remove.setAttribute('aria-label',`Foto ${index+1}-i sil`);
       remove.onclick=()=>{photos.splice(index,1);draw();};
-      frame.append(image,remove);
+      show.append(image);show.onclick=()=>zoomPhoto(image.src,show);frame.append(show,remove);
       return frame;
     }));
     open.disabled=photos.length>=2;
@@ -618,11 +704,11 @@ async function jobDetail(id,live=false) {
     if(job.requested_minutes&&(manage()||job.reviewer===state.user.id)) controls.push(action('extend','Vaxtı uzat',id),action('deny','Sorğunu rədd et',id));
   }
   dialog(job.title,`<div class="row">${badge(statusOf(job))}<span>İcra · ${timer(job)}</span>${job.review_started?`<span>Yoxlama · ${timer({elapsed:job.review_elapsed||0,started:job.status==='review'?job.review_started:null})}</span>`:''}</div><p>${html(job.note)}</p>
-    <p class="muted">Zona · ${html(findZone(job.zone)?.name)}<br>İcraçı · ${html(personName(job.assignee))}<br>Yoxlayan · ${html(personName(job.reviewer))}<br>Planlaşdırılan başlama · ${stamp(job.planned_start)}<br>Son vaxt · ${stamp(job.due)}</p>
+    <dl class="detail-facts"><div><dt>Zona</dt><dd>${html(findZone(job.zone)?.name)}</dd></div><div class="fact-worker"><dt>İcraçı</dt><dd>${html(personName(job.assignee))}</dd></div><div class="fact-review"><dt>Yoxlayan</dt><dd>${html(personName(job.reviewer))}</dd></div><div><dt>Plan</dt><dd>${stamp(job.planned_start)}</dd></div><div><dt>Son vaxt</dt><dd>${stamp(job.due)}</dd></div></dl>
     ${job.requested_minutes?`<p>Əlavə vaxt sorğusu · ${job.requested_minutes} dəqiqə</p>`:''}
     ${job.self_quality?`<p>İcraçının öz qiyməti · ${quality.find(q=>q.id===job.self_quality)?.name}</p>`:''}
     ${job.quality?`<p>Yoxlayanın qiyməti · ${quality.find(q=>q.id===job.quality)?.name}</p>`:''}
-    <div class="row">${controls.join('')}</div><div class="grid">${photos.filter(Boolean).map(src=>`<a href="${html(src)}" target="_blank" rel="noopener"><img class="media" src="${html(src)}" alt="Tapşırıq fotosu"></a>`).join('')}</div>
+    <div class="row">${controls.join('')}</div><div class="job-photos">${photos.filter(Boolean).map(src=>action('zoom-photo',`<img class="media" src="${html(src)}" alt="Tapşırıq fotosunu böyüt">`,src,'photo-open')).join('')}</div>
     ${photos.some(Boolean)?'':'<small>Foto keçidi mövcud deyil. Tapşırıq fotoları 24 saat saxlanılır.</small>'}
     <section class="stack"><h2>İş tarixçəsi</h2>${records.map(row=>`<div class="timeline"><strong>${audit[row.action]||html(row.action)}</strong> · ${html(personName(row.actor))}<br>
     <small>${stamp(row.happened)}${row.note ? ' · '+html(row.note.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi,uid=>person(uid)?.name||uid)) : ''}</small></div>`).join('')}</section>`);
@@ -691,8 +777,8 @@ async function scanner(job,act,n='',amount=null,photos=[]) {
 function storePage() {
   const companies=state.companies;
   return heading('Mağazalar','Şirkətləri, filialları, görünüşü və abunələri idarə et.',state.admin?action('company','Yeni şirkət','','primary')+action('store-edit','Yeni mağaza'):'')+
-    (companies.length ? companies.map(c=>`<section class="card stack"><div class="row between"><div><h2>${html(c.name)}</h2><small>${plans[c.plan]} · ${html(c.monthly_fee)} AZN / ay ${c.paid_until?' · '+html(c.paid_until):''}</small></div>${state.admin?action('company','Abunə və şirkət',c.id):''}</div>
-    ${state.stores.filter(s=>s.company===c.id).map(s=>`<div class="row between"><span><strong>${html(s.name)}</strong><br><small>${html(s.address||s.slug)}</small></span><div class="row">${action('choose','Aç',s.id)}${action('store-edit','Düzəliş',s.id)}${action('copy','Giriş linki',s.slug)}</div></div>`).join('')||'<p class="muted">Filial əlavə edilməyib.</p>'}</section>`).join('') :
+    (companies.length ? companies.map(c=>`<section class="card stack admin-company"><div class="row between"><div><h2>${html(c.name)}</h2><small>${plans[c.plan]} · ${html(c.monthly_fee)} AZN / ay ${c.paid_until?' · '+html(c.paid_until):''}</small></div>${state.admin?action('company','Abunə və şirkət',c.id):''}</div>
+    ${state.stores.filter(s=>s.company===c.id).map(s=>`<div class="admin-branch"><span><strong>${html(s.name)}</strong><br><small>${html(s.address||s.slug)}</small></span><div class="row">${action('choose','Aç',s.id)}${action('store-edit','Düzəliş',s.id)}${action('copy','Giriş linki',s.slug)}</div></div>`).join('')||'<p class="muted">Filial əlavə edilməyib.</p>'}</section>`).join('') :
     `<section class="card stack">${state.stores.length ? state.stores.map(s=>action('choose',html(s.name),s.id)).join('') : '<p>Hesabına mağaza bağlanmayıb.</p>'}</section>`);
 }
 function companyEditor(id) {
@@ -722,7 +808,7 @@ function storeEditor(id) {
     '<small>En və dərinlik plandakı iki üfüqi ölçüdür. Tavan hündürlüyü lazım deyil.</small><button type="button" id="use-center">Olduğum yeri planın mərkəzi et</button>'+
     (s?brandInput('logo')+brandInput('banner')+brandInput('plan'):'<small>Loqo və banneri filial yaradıldıqdan sonra əlavə etmək olar.</small>'),
     async f=>{
-      const existing={logo:s?.logo??null,banner:s?.banner??null,plan:s?.plan_image??null};
+      const existing={logo:s?.logo??null,banner:s?.banner??null,plan:mediaPath(s?.plan_image)};
       if(s) for(const kind of ['logo','banner','plan']) {
         const file=f.get(kind);
         if(file?.size) existing[kind]=await upload(kind==='plan'?'vo-plans':'vo-brand',`${kind}/${s.id}/${crypto.randomUUID()}.jpg`,file,kind==='logo'?512:1280);
@@ -789,6 +875,11 @@ function staffEditor(id) {
       await refresh(); flash('İşçi hesabı yadda saxlanıldı');
     });
 }
+function orderedShifts() {
+  const group=shift=>shift.started&&!shift.ended?0:!shift.started?1:2;
+  const start=shift=>Date.parse(shift.started||shift.expected_start)||0;
+  return [...state.shifts].sort((a,b)=>group(a)-group(b)||(group(a)===1?start(a)-start(b):start(b)-start(a))||String(a.id).localeCompare(String(b.id)));
+}
 function shiftsPage() {
   const active=openShift();
   return heading('Növbə və fasilə','Giriş, çıxış və fasilə qeydləri.',manage()?action('shift-plan','Növbə planlaşdır'):'')+
@@ -796,9 +887,9 @@ function shiftsPage() {
     <p>${active?active.paused?'Fasilədəsən · '+stamp(active.paused):'İşdəsən · '+stamp(active.started):'Aktiv növbə yoxdur'}</p>
     <div class="row">${active ? action('shift',active.paused?'İşə qayıtdım':'Fasiləyə çıxıram',active.paused?'resume':'pause')+action('shift','Növbəni bitir','out') : action('shift','İşə başladım','in','primary')}
     ${active && !active.paused ? action('location',gpsWatch==null?'Konumu paylaş':'Konumu dayandır') : ''}</div>
-    <small>${gpsWatch==null?'Növbədə konumu paylaş düyməsindən cihaz icazəsini aç.':'Məkan paylaşımı açıqdır. İlk telefon siqnalı gözlənilir.'}</small></section>`:'')+
+    <small>${html(gpsStatus||(active?.paused?'Fasilədə paylaşım dayandırılıb.':active?'Cihaz icazəsi üçün Konumu paylaş düyməsinə toxun.':'Məkan paylaşımı növbə ilə başlayır.'))}</small></section>`:'')+
     `<section class="card stack"><h2>Növbələr</h2><div class="table shift-list"><table><thead><tr><th>İşçi</th><th>Plan</th><th>Giriş</th><th>Çıxış</th></tr></thead>
-    <tbody>${state.shifts.map(s=>`<tr><td>${action('shift-detail',html(personName(s.uid)),s.id,'ghost')}</td><td data-short="Plan">${s.expected_start?stamp(s.expected_start)+' – '+stamp(s.expected_end):'—'}</td><td data-short="Giriş">${stamp(s.started)}</td><td data-short="Çıxış">${stamp(s.ended)}</td></tr>`).join('')}</tbody></table></div></section>`;
+    <tbody>${orderedShifts().map(s=>`<tr><td>${action('shift-detail',html(personName(s.uid)),s.id,'ghost')} <small class="shift-state">${s.ended?'Bitib':s.paused?'Fasilə':s.started?'Aktiv':'Planlı'}</small></td><td data-short="Plan">${s.expected_start?stamp(s.expected_start)+' – '+stamp(s.expected_end):'—'}</td><td data-short="Giriş">${stamp(s.started)}</td><td data-short="Çıxış">${stamp(s.ended)}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
 function shiftEditor(act) {
   const title=audit[act];
@@ -812,25 +903,31 @@ function shiftEditor(act) {
   } else editor(title,input('Qeyd və səbəb','note'),async f=>{
     await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note')});
     if(act==='pause'||act==='out') stopLocation(false);
-    await refresh(); flash(title);
+    await refresh();
+    if(['in','resume'].includes(act)&&gpsWatch==null&&navigator.geolocation&&openShift()&&!openShift().paused) startLocation();
+    flash(title);
   },'Təsdiqlə');
 }
 async function shiftDetail(id) {
   const events=await rows(db.from('vo_shift_events').select('*').eq('shift',id).order('id'));
   dialog('Növbə tarixçəsi',events.map(item=>`<p class="timeline">${audit[item.action]} · ${stamp(item.happened)}${item.note?' · '+html(item.note):''}</p>`).join('')||'<p>Qeyd yoxdur.</p>');
 }
+let gpsStatus='';
 function startLocation() {
   if(!openShift() || openShift().paused || !navigator.geolocation) throw new Error('Konum üçün aktiv növbə və cihaz icazəsi tələb olunur');
   const store=state.store.id;
-  gpsSent=0;
+  gpsSent=0;gpsStatus='İlk məkan siqnalı gözlənilir';
   const publish=async location=>{
     if(gpsWatch==null || document.hidden || Date.now()-location.timestamp>15000 || Date.now()-gpsSent<5500 || state.store?.id!==store) return;
     gpsSent=Date.now();
     const {latitude,longitude,accuracy}=location.coords;
-    try {await rpc('vo_location',{s:store,lat:latitude,lng:longitude,acc:accuracy});}
+    try {
+      await rpc('vo_location',{s:store,lat:latitude,lng:longitude,acc:accuracy});
+      if(gpsWatch!=null&&state.store?.id===store){gpsStatus=accuracy>8?`Zəif siqnal · ±${Math.round(accuracy)} m`:`Məkan paylaşılır · ±${Math.round(accuracy)} m`;render();}
+    }
     catch(error){fail(error);}
   };
-  const rejected=error=>{ if(error.code===1) stopLocation(false); render(); fail(new Error(error.code===1?'Məkan icazəsi bağlıdır. Brauzerin sayt ayarlarından məkan girişinə icazə ver.':'Telefon məkan siqnalı alınmadı')); };
+  const rejected=error=>{ if(error.code===1) stopLocation(false); gpsStatus=error.code===1?'Məkan icazəsi bağlıdır':'Məkan siqnalı alınmadı';render(); fail(new Error(error.code===1?'Məkan icazəsi bağlıdır. Brauzerin sayt ayarlarından məkan girişinə icazə ver.':'Telefon məkan siqnalı alınmadı')); };
   const gpsOptions={enableHighAccuracy:true,maximumAge:4000,timeout:15000};
   gpsWatch=navigator.geolocation.watchPosition(publish,rejected,gpsOptions);
   gpsTimer=setInterval(()=>{
@@ -840,7 +937,7 @@ function startLocation() {
 }
 function stopLocation(clear=true) {
   if(gpsWatch!=null) navigator.geolocation.clearWatch(gpsWatch);
-  gpsWatch=null;
+  gpsWatch=null;gpsStatus='';
   clearInterval(gpsTimer);
   if(clear&&state.store&&state.user) return rpc('vo_location',{s:state.store.id,lat:null,lng:null,acc:null});
 }
@@ -884,19 +981,20 @@ function planPage() {
      `<span class="plan-actions">${manage()?action('zone-edit','Zona əlavə et','','primary')+action('outline','Kontur'):''}${own()&&openShift()&&!openShift().paused?action('location',gpsWatch==null?'Konumu paylaş':'Konumu bağla'):''}</span>`)+
     `<section class="card stack plan-card"><div class="legend">${Object.keys(labels).map(badge).join('')}</div>
     <div class="plan live-plan" style="aspect-ratio:${s.width_m/s.depth_m};--mesh-x:${100/s.width_m}%;--mesh-y:${100/s.depth_m}%">
-    ${s.plan_image?`<img class="plan-bg" data-plan-image="${html(s.plan_image)}" alt="">`:''}
+    ${mediaPath(s.plan_image)?`<img class="plan-bg" data-plan-image="${html(s.plan_image)}" alt="">`:''}
     ${outlineSVG(points)}
     ${state.zones.map(z=>{
       const list=jobs.filter(j=>j.zone===z.id);
       const current=['late','active','review','assigned','complete'].find(status=>list.some(j=>statusOf(j)===status));
       const tall=z.h*s.depth_m>z.w*s.width_m;
-      return `<div class="zone ${tall?'zone-tall':''}" data-status="${current||''}" style="left:${z.x}%;top:${z.y}%;width:${z.w}%;height:${z.h}%">${action('zone',html(z.name),z.id,'zone-name')}</div>`;
+      return `<div class="zone ${tall?'zone-tall':''}" data-status="${current||''}" style="left:${z.x}%;top:${z.y}%;width:${z.w}%;height:${z.h}%">${action('zone',`<span>${html(z.name)}</span>`,z.id,'zone-name')}</div>`;
     }).join('')}
     <div class="pin-layer" data-store="${s.id}">${state.presence.map(p=>{
       const live=phonePin(p), z=findZone(p.zone);
-      const last=z?{x:Number(z.x)+Number(z.w)/2,y:Number(z.y)+Number(z.h)/2}:null;
+      const last=z?{x:Math.min(97,Math.max(3,Number(z.x)+Number(z.w)-1)),y:Math.min(96,Math.max(5,Number(z.y)+Number(z.h)+2))}:null;
+      const overlap=live&&state.zones.find(item=>live.x>=Number(item.x)&&live.x<=Number(item.x)+Number(item.w)&&live.y>=Number(item.y)&&live.y<=Number(item.y)+Number(item.h));
       const point=live||last;
-      return point?`<button type="button" class="pin ${live?'live-pin':'qr-pin'}" data-action="presence" data-id="${p.uid}" aria-label="${html(personName(p.uid))} · ${live?'təxmini konum':'son QR'}" style="left:${point.x}%;top:${point.y}%"><span data-avatar="${p.uid}">${glyph('user')}</span></button>`:'';
+      return point?`<button type="button" class="pin ${live?'live-pin':'qr-pin'}${overlap?' pin-offset':''}" data-action="presence" data-id="${p.uid}" aria-label="${html(personName(p.uid))} · ${live?'təxmini konum':'son QR'}" style="left:${point.x}%;top:${point.y}%"><span data-avatar="${p.uid}">${glyph('user')}</span></button>`:'';
     }).join('')}</div></div>
     <small>Bir xana ≈ 1 m. Telefon nöqtəsi təxminidir · Boz halqa: son QR.</small>
     <div class="compact-chips">${state.zones.map(z=>action('zone',html(z.name),z.id)).join('')}</div></section>`+
@@ -906,15 +1004,25 @@ function outlineEditor() {
   let points=(state.store.outline||outlines.rectangle).map(point=>[...point]);
   const defaults={rectangle:'Dördbucaqlı',triangle:'Üçbucaq',trapezoid:'Trapesiya',parallelogram:'Paraleqram',custom:'Sərbəst'};
   editor('Mağaza konturu',select('Forma','shape',options(Object.entries(defaults).map(([id,name])=>({id,name})),'id','name',state.store.outline?'custom':'rectangle'))+
-    '<small>Sərbəst formada küncləri sıra ilə seç. İti, kor və girintili bucaqlar əlavə etmək olar.</small><button type="button" id="reset-outline">Nöqtələri təmizlə</button><div class="plan editor-plan" id="outline-draw"></div>',async ()=>{
+    '<small>Sərbəst formada küncləri sıra ilə seç. İti, kor və girintili bucaqlar əlavə etmək olar.</small><div class="pair"><button type="button" id="undo-outline">Geri al</button><button type="button" id="reset-outline">Təmizlə</button></div><div class="plan editor-plan" id="outline-draw"></div>',async ()=>{
     if(points.length<3) throw new Error('Ən azı 3 künc seç');
     await rpc('vo_outline_save',{s:state.store.id,points});
     await loadStores();await refresh();
   });
   const form=el('#edit',modal), viewport=el('#outline-draw',modal);
-  const draw=()=>{viewport.innerHTML=outlineSVG(points)+points.map(([x,y])=>`<i class="outline-dot" style="left:${x}%;top:${y}%"></i>`).join('');};
+  const undo=el('#undo-outline',modal);
+  const ratio=state.store.width_m/state.store.depth_m;
+  viewport.style.aspectRatio=String(ratio);
+  viewport.style.maxWidth=(340*ratio)+'px';
+  const draw=()=>{undo.disabled=form.elements.shape.value!=='custom'||!points.length;viewport.innerHTML=outlineSVG(points)+points.map(([x,y])=>`<i class="outline-dot" style="left:${x}%;top:${y}%"></i>`).join('');};
   form.elements.shape.onchange=()=>{points=(outlines[form.elements.shape.value]||[]).map(point=>[...point]);draw();};
   el('#reset-outline',modal).onclick=()=>{form.elements.shape.value='custom';points=[];draw();};
+  undo.onclick=()=>{if(!undo.disabled){points.pop();draw();}};
+  form.addEventListener('keydown',event=>{
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'&&!event.target.matches('input,textarea,[contenteditable]')&&!undo.disabled){
+      event.preventDefault();undo.click();
+    }
+  });
   viewport.onclick=event=>{
     if(form.elements.shape.value!=='custom'||points.length>=20) return;
     const b=viewport.getBoundingClientRect(), clamp=n=>Math.round(Math.min(100,Math.max(0,n))*10)/10;
@@ -957,6 +1065,8 @@ function presence(uid) {
 }
 function zoneEditor(id) {
   const z=findZone(id);
+  const {width_m:width,depth_m:depth}=state.store;
+  const dims=[['Soldan','x',z?.x??0,width],['Yuxarıdan','y',z?.y??0,depth],['En','w',z?.w??25,width],['Dərinlik','h',z?.h??25,depth]];
   const leads=state.people.filter(p=>p.enabled&&p.role!=='worker');
   editor(z?'Zona parametrləri':'Yeni zona',
     input('Zona adı','name',z?.name,'text','required')+
@@ -965,23 +1075,29 @@ function zoneEditor(id) {
     select('Element','kind',options(kinds.map(name=>({name})),'name','name',z?.kind))+
     select('Şöbə məsulu','lead','<option value="">Seçilməyib</option>'+options(leads,'uid','name',z?.lead))+
     `<div class="stack"><small>Planda düzbucaqlı çək və ya aşağıdakı ölçüləri daxil et.</small>
-    <div id="zone-draw" class="plan editor-plan" style="aspect-ratio:${Math.min(3,Math.max(.65,state.store.width_m/state.store.depth_m))}">
-    ${state.store.plan_image?`<img class="plan-bg" data-plan-image="${html(state.store.plan_image)}" alt="">`:''}
+    <div id="zone-draw" class="plan editor-plan" style="aspect-ratio:${state.store.width_m/state.store.depth_m};max-width:${340*state.store.width_m/state.store.depth_m}px;--mesh-x:${100/state.store.width_m}%;--mesh-y:${100/state.store.depth_m}%">
+    ${mediaPath(state.store.plan_image)?`<img class="plan-bg" data-plan-image="${html(state.store.plan_image)}" alt="">`:''}
     ${state.zones.filter(item=>item.id!==z?.id).map(item=>`<div class="zone reference-zone" style="left:${item.x}%;top:${item.y}%;width:${item.w}%;height:${item.h}%">${html(item.name)}</div>`).join('')}
     <div class="zone drawn-zone" id="drawn-zone"></div></div></div>`+
-    `<div class="pair">${[['Sol','x',z?.x??0],['Yuxarı','y',z?.y??0],['En','w',z?.w??25],['Hündürlük','h',z?.h??25]].map(([label,key,v])=>input(label+' (%)',key,v,'number','min="0" max="100" step=".1" required')).join('')}</div>`,
+    `<div class="pair">${dims.map(([label,key,v,span])=>input(label+' (m)',key,Number((v*span/100).toFixed(3)),'number',`min="0" max="${span}" step="any" required`)).join('')}</div><small>1 xana = 1 × 1 m · 50 sm üçün 0,50 m yaz.</small>`,
     async f=>{
-      const zone=await rpc('vo_zone_save',{s:state.store.id,i:id||null,n:value(f,'name'),d:value(f,'department'),k:value(f,'kind'),px:number(f,'x'),py:number(f,'y'),pw:number(f,'w'),ph:number(f,'h'),l:nullable(f,'lead')});
+      const [x,y,w,h]=dims.map(([,key,,span])=>number(f,key)*100/span);
+      if(w<=0||h<=0||x+w>100.000001||y+h>100.000001) throw new Error('Zona planın sərhədini aşır və ya ölçü sıfırdır');
+      const zone=await rpc('vo_zone_save',{s:state.store.id,i:id||null,n:value(f,'name'),d:value(f,'department'),k:value(f,'kind'),px:x,py:y,pw:Math.min(w,100-x),ph:Math.min(h,100-y),l:nullable(f,'lead')});
       await refresh();
       await zoneCode(zone);
       return false;
     });
   wireZoneDrawing();
 }
+function mediaPath(path) {
+  return typeof path==='string' && path.trim() && !/^(null|undefined)$/i.test(path.trim()) ? path.trim() : null;
+}
 async function fillPlanImage(container) {
   const image=el('[data-plan-image]',container);
   if(!image) return;
-  const path=image.dataset.planImage;
+  const path=mediaPath(image.dataset.planImage);
+  if(!path) return;
   let cached=planMedia.get(path);
   if(!cached||cached.until<Date.now()) {
     cached={until:Date.now()+100000,request:db.storage.from('vo-plans').createSignedUrl(path,120)};
@@ -994,8 +1110,10 @@ function wireZoneDrawing() {
   fillPlanImage(modal);
   const drawing=el('#zone-draw',modal), zone=el('#drawn-zone',modal), form=el('#edit',modal);
   const fields=['x','y','w','h'];
+  const spans=[state.store.width_m,state.store.depth_m,state.store.width_m,state.store.depth_m];
+  const percent=(key,index)=>Number(form.elements[key].value)*100/spans[index];
   const sync=()=>{
-    [zone.style.left,zone.style.top,zone.style.width,zone.style.height]=fields.map(key=>Number(form.elements[key].value)+'%');
+    [zone.style.left,zone.style.top,zone.style.width,zone.style.height]=fields.map((key,index)=>percent(key,index)+'%');
   };
   const point=event=>{
     const bounds=drawing.getBoundingClientRect();
@@ -1006,7 +1124,7 @@ function wireZoneDrawing() {
   drawing.addEventListener('pointerdown',event=>{
     if(event.button!==0) return;
     from=point(event);
-    const [x,y,w,h]=fields.map(key=>Number(form.elements[key].value));
+    const [x,y,w,h]=fields.map(percent);
     moving=from[0]>=x&&from[0]<=x+w&&from[1]>=y&&from[1]<=y+h?[x,y,w,h]:null;
     drawing.setPointerCapture(event.pointerId);
   });
@@ -1015,8 +1133,8 @@ function wireZoneDrawing() {
     const to=point(event);
     const coords=moving?[Math.max(0,Math.min(100-moving[2],moving[0]+to[0]-from[0])),Math.max(0,Math.min(100-moving[3],moving[1]+to[1]-from[1])),moving[2],moving[3]]:
       [Math.min(from[0],to[0]),Math.min(from[1],to[1]),Math.abs(from[0]-to[0]),Math.abs(from[1]-to[1])];
-    if(coords[2]<3||coords[3]<3) return;
-    fields.forEach((key,index)=>form.elements[key].value=coords[index].toFixed(1));
+    if(coords[2]<=0||coords[3]<=0) return;
+    fields.forEach((key,index)=>form.elements[key].value=(coords[index]*spans[index]/100).toFixed(3));
     sync();
   });
   for(const name of ['pointerup','pointercancel']) drawing.addEventListener(name,()=>{from=null;});
@@ -1027,7 +1145,7 @@ function zoneDetail(id) {
   const z=findZone(id);
   if(!z) return;
   dialog(z.name,`<p class="muted">${html(z.department)} · ${html(z.kind)} · ${html(personName(z.lead))}</p>
-    ${manage()?`<div class="row">${action('zone-code','QR çap et',id,'primary')}${action('zone-edit','Düzəliş',id)}</div>`:''}
+    ${manage()?`<div class="row">${action('zone-code','QR çap et',id,'primary')}${action('zone-edit','Düzəliş',id)}${action('zone-delete','Sil',id,'danger')}</div>`:''}
     ${jobTable(visibleJobs().filter(j=>j.zone===id))}`);
 }
 async function zoneCode(id,rotate=false) {
@@ -1041,14 +1159,14 @@ async function zoneCode(id,rotate=false) {
 
 function notifications() {
   dialog('Bildirişlər',`<div class="row">${action('sound',localStorage.getItem('vo-sound')==='on'?'Səsi bağla':'Səsi aç')}${action('seen','Hamısını oxu')}</div>
-    <div class="stack scroll">${state.notifications.map(n=>`<section class="card ${n.seen?'':'notification'}"><p>${html(n.message)}</p><small>${stamp(n.created)}</small> ${n.job?action('job','Bax',n.job):''}</section>`).join('')||'<p>Bildiriş yoxdur.</p>'}</div>`);
+    <div class="stack scroll">${state.notifications.map(n=>`<section class="card notice-row ${n.seen?'':'notification'}"><div><p>${html(n.message)}</p><small>${stamp(n.created)}</small></div>${n.job?action('job','Bax',n.job):''}</section>`).join('')||'<p>Bildiriş yoxdur.</p>'}</div>`);
 }
 function profile() {
   const p=own();
   dialog('Profil',`<p><span data-avatar="${p?.uid||''}"></span> <strong>${html(p?.name||state.user.email)}</strong></p>
     <p class="muted">${html(p?.title||roles[state.role]||roles.admin)}${p?.phone?' · +'+html(p.phone):''}</p>
-    <div class="row">${p?action('avatar','Profil şəklini dəyiş'):''}${action('password','Şifrəni dəyiş')}${action('theme',document.documentElement.dataset.theme==='dark'?'Açıq rejim':'Tünd rejim')}${action('sound','Bildiriş səsi')}</div>
-    <div class="row">${state.admin||manage()||state.stores.length>1?action('nav','Mağazalar','stores'):''}${manage()?action('nav','Komanda','staff'):''}${action('logout','Hesabdan çıx','','danger')}</div>`);
+    <div class="profile-buttons">${p?action('avatar','Profil şəklini dəyiş'):''}${action('password','Şifrəni dəyiş')}${action('theme',document.documentElement.dataset.theme==='dark'?'Açıq rejim':'Tünd rejim')}${action('sound','Bildiriş səsi')}${action('notify-permission','Bildiriş icazəsi')}${p?action('location-permission','Məkan icazəsi'):''}</div>
+    <div class="profile-buttons">${state.admin||manage()||state.stores.length>1?action('nav','Mağazalar','stores'):''}${manage()?action('nav','Komanda','staff'):''}${action('logout','Hesabdan çıx','','danger')}</div>`);
   fillAvatars(modal);
 }
 function avatarEditor() {
@@ -1085,6 +1203,11 @@ function changeJob(job,act) {
 }
 const handlers={
   close:()=>modal.close(),
+  install:installApp,
+  'dismiss-install':()=>{sessionStorage.setItem(installKey(),'1');renderInstall();},
+  'notify-permission':requestNotifications,
+  'location-permission':askLocation,
+  'zoom-photo':src=>zoomPhoto(src,document.activeElement),
   nav:id=>{
     if(id==='new') return newJob();
     if(modal.open) modal.close();
@@ -1107,6 +1230,9 @@ const handlers={
   'staff-reset':uid=>editor('Müvəqqəti şifrə',input('Yeni müvəqqəti şifrə','password','','password','required minlength="12" maxlength="72"'),async f=>{
     await edge({action:'reset_staff',store:state.store.id,uid,password:f.get('password')});flash('Müvəqqəti şifrə təyin edildi');
   }),
+  'zone-delete':id=>editor('Zonanı sil',`<p>${html(findZone(id)?.name)} · Zona və QR plan siyahısından silinəcək. Tapşırığı olan zona qorunur.</p>`,async ()=>{
+    await rpc('vo_zone_delete',{s:state.store.id,z:id});await refresh();flash('Zona silindi');
+  },'Zonanı sil'),
   outline:outlineEditor,
   'zone-edit':zoneEditor,zone:zoneDetail,'zone-code':id=>zoneCode(id),
   rotate:id=>editor('QR kodunu yenilə','<p>Köhnə çap kodu deaktiv olacaq. Yeni kodu çap edib zonaya yerləşdir.</p>',async ()=>{
