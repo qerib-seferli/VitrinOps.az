@@ -153,3 +153,27 @@ dialog.vo-overlay{position:fixed;inset:0;margin:auto;z-index:12;width:min(calc(1
 #zone-draw,#outline-draw{min-height:0}
 .live-plan .zone-name span{position:relative;z-index:3;pointer-events:none}
 .job-photos .media{aspect-ratio:16/10;object-fit:cover}
+
+#shop-link,.store-identity,.notice-toolbar{display:grid;gap:8px}
+#shop-link{grid-template-columns:minmax(0,1fr) auto;align-items:end}
+#shop-link button{white-space:nowrap}
+.notice-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}
+.notice-toolbar button{min-width:0;padding-inline:6px}
+.notice-approved{color:#08784a}
+.notice-overdue{color:#b52040}
+.notice-assigned{color:#1755a6}
+[data-theme=dark] .notice-approved{color:#5ee3a5}
+[data-theme=dark] .notice-overdue{color:#ff91a5}
+[data-theme=dark] .notice-assigned{color:#8ebfff}
+.image-picker-control{position:relative;display:flex;align-items:center;gap:9px;min-height:44px;padding:8px 11px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.image-picker-control svg{flex:none}
+.image-picker-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.image-picker-control input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.image-picker-control:focus-within{outline:2px solid var(--brand);outline-offset:2px}
+@media(min-width:721px){
+  #zone-draw,#outline-draw{justify-self:center;margin-inline:auto}
+  .store-identity{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:350px){
+  #shop-link{grid-template-columns:minmax(0,1fr)}
+}

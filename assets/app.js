@@ -212,8 +212,23 @@ function dressChoices(container) {
   }
 }
 
+function imagePicker(label,name,required=false) {
+  return `<label class="image-picker">${html(label)}
+    <span class="image-picker-control">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-5 4 4 4-5 5 6"/></svg>
+      <span class="image-picker-name" aria-hidden="true">Şəkil seç</span>
+      <input type="file" name="${name}" accept="image/*" ${required?'required':''}>
+    </span>
+  </label>`;
+}
+
 function editor(title,body,save,label='Yadda saxla') {
   dialog(title,`<form class="stack" id="edit">${body}<button class="primary">${label}</button></form>`);
+  for(const field of modal.querySelectorAll('.image-picker input')) {
+    field.addEventListener('change',()=>{
+      el('.image-picker-name',field.parentElement).textContent=field.files[0]?.name||'Şəkil seç';
+    });
+  }
   for(const field of modal.querySelectorAll('[data-local-date]')) {
     const iso=field.value;
     field.value=iso ? iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4)+' '+iso.slice(11):'';
@@ -226,6 +241,7 @@ function editor(title,body,save,label='Yadda saxla') {
     if (keep !== false) modal.close();
   });
 }
+const calendarMonths=['Yanvar','Fevral','Mart','Aprel','May','İyun','İyul','Avqust','Sentyabr','Oktyabr','Noyabr','Dekabr'];
 function calendar(field) {
   const details=document.createElement('details');
   details.className='calendar';
@@ -240,7 +256,7 @@ function calendar(field) {
     const y=month.getFullYear(), m=month.getMonth();
     const days=new Date(y,m+1,0).getDate();
     const blanks=(new Date(y,m,1).getDay()+6)%7;
-    panel.innerHTML=`<div class="row between"><button type="button" data-month="-1" aria-label="Əvvəlki ay">‹</button><strong>${month.toLocaleDateString('az-AZ',{month:'long',year:'numeric'})}</strong><button type="button" data-month="1" aria-label="Növbəti ay">›</button></div><div class="calendar-days">${['B.e','Ç.a','Ç','C.a','C','Ş','B'].map(d=>`<small>${d}</small>`).join('')}${'<span></span>'.repeat(blanks)}${Array.from({length:days},(_,i)=>`<button type="button" data-day="${i+1}">${i+1}</button>`).join('')}</div><label>Saat (24 saat)<input class="calendar-time" type="text" value="${html(el('.calendar-time',panel)?.value||field.value.slice(-5)||localDate(Date.now()).slice(-5))}" placeholder="08:30"></label>`;
+    panel.innerHTML=`<div class="row between"><button type="button" data-month="-1" aria-label="Əvvəlki ay">‹</button><strong>${calendarMonths[m]} ${y}</strong><button type="button" data-month="1" aria-label="Növbəti ay">›</button></div><div class="calendar-days">${['B.e','Ç.a','Ç','C.a','C','Ş','B'].map(d=>`<small>${d}</small>`).join('')}${'<span></span>'.repeat(blanks)}${Array.from({length:days},(_,i)=>`<button type="button" data-day="${i+1}">${i+1}</button>`).join('')}</div><label>Saat (24 saat)<input class="calendar-time" type="text" value="${html(el('.calendar-time',panel)?.value||field.value.slice(-5)||localDate(Date.now()).slice(-5))}" placeholder="08:30"></label>`;
   };
   summary.addEventListener('click',()=>{
     {
@@ -305,7 +321,7 @@ function signin(brand) {
       ${input('Şifrə','password','','password','autocomplete="current-password" required')}
       <button class="primary">Daxil ol</button>
     </form>
-    ${brand ? '<a href="./">Platforma administratoru</a>' : '<form class="row" id="shop-link"><label>Mağaza kodu<input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"></label><button>Mağazaya keç</button></form>'}
+    ${brand ? '<a href="./">Platforma administratoru</a>' : '<form id="shop-link"><label>Mağaza kodu<input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"></label><button>Mağazaya keç</button></form>'}
   </section></main>`;
   bindForm(el('#signin'),async form=>{
     const email=brand ? `${brand.id}.${value(form,'phone').replace(/\D/g,'')}@staff.vitrinops.az` : value(form,'email');
@@ -607,9 +623,10 @@ function newJob() {
   const assignment=state.role!=='worker' ? select('İcraçı','assignee','<option value="" selected disabled>İcraçını seç</option>'+options(people.filter(p=>p.uid!==state.user.id),'uid','name'),'required')+
     select('Yoxlayan','reviewer',options(reviewers,'uid','name',state.user.id)) : '<p class="muted">Mövzu şöbə məsuluna yönləndiriləcək.</p>';
   const photos=[];
+  const now=Date.now();
   editor(state.role==='worker'?'Yeni mövzu':'Tapşırıq təyin et',input('Tapşırığın adı','title','','text','required minlength="2" maxlength="120"')+
     select('Zona','zone',options(state.zones.map(z=>({...z,label:`${z.department} · ${z.name}`})),'id','label'),'required')+assignment+
-    `<div class="grid">${input('Planlaşdırılan başlama','planned','','text','data-local-date')}${input('Son vaxt','due',localDate(Date.now()+60*60000),'text','required data-local-date')}</div>`+
+    `<div class="grid">${input('Planlaşdırılan başlama','planned',localDate(now),'text','data-local-date')}${input('Son vaxt','due',localDate(now+60*60000),'text','required data-local-date')}</div>`+
     note('note')+(state.role==='worker'?cameraFields():''),
     async form=>{
       if(state.role!=='worker'&&value(form,'assignee')===value(form,'reviewer')) throw new Error('İcraçı və yoxlayan fərqli olmalıdır');
@@ -796,17 +813,16 @@ function companyEditor(id) {
 function storeEditor(id) {
   const s=state.stores.find(row=>row.id===id);
   if(!s&&!state.companies.length) throw new Error('Əvvəl şirkət yarat');
-  const brandInput=kind=>`<label>${kind==='logo'?'Mağaza loqosu':kind==='plan'?'Mövcud çertyoj (istəyə görə)':'Giriş banneri (7:3)'}<input type="file" name="${kind}" accept="image/*"></label>`;
   editor(s?'Mağaza profili':'Yeni mağaza',
     (s?'':select('Şirkət','company',options(state.companies,'id','name'))) +
-    input('Mağaza adı','name',s?.name,'text','required')+
-    input('Giriş kodu','slug',s?.slug,'text','pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"')+
+    `<div class="store-identity">${input('Mağaza adı','name',s?.name,'text','required')}
+    ${input('Giriş kodu','slug',s?.slug,'text','pattern="[a-z0-9]+(-[a-z0-9]+)*" required placeholder="meyveci"')}</div>`+
     input('Ünvan','address',s?.address)+input('Əlaqə telefonu','phone',s?.phone,'tel')+
     `<div class="grid">${input('Əsas rəng','color',s?.color||'#2563eb','color')}${input('Vurğu rəngi','accent',s?.accent||'#f97316','color')}</div>`+
     `<div class="pair">${input('En, metr','width',s?.width_m||20,'number','min="1" max="1000" step=".1" required')}${input('Dərinlik, metr','depth',s?.depth_m||14,'number','min="1" max="1000" step=".1" required')}</div>`+
     `<div class="pair">${input('Plan mərkəzi · enlik','lat',s?.latitude,'number','min="-90" max="90" step="any"')}${input('Plan mərkəzi · uzunluq','lng',s?.longitude,'number','min="-180" max="180" step="any"')}</div>`+
     '<small>En və dərinlik plandakı iki üfüqi ölçüdür. Tavan hündürlüyü lazım deyil.</small><button type="button" id="use-center">Olduğum yeri planın mərkəzi et</button>'+
-    (s?brandInput('logo')+brandInput('banner')+brandInput('plan'):'<small>Loqo və banneri filial yaradıldıqdan sonra əlavə etmək olar.</small>'),
+    (s?imagePicker('Mağaza loqosu','logo')+imagePicker('Giriş banneri (7:3)','banner')+imagePicker('Mövcud çertyoj (istəyə görə)','plan'):'<small>Loqo və banneri filial yaradıldıqdan sonra əlavə etmək olar.</small>'),
     async f=>{
       const existing={logo:s?.logo??null,banner:s?.banner??null,plan:mediaPath(s?.plan_image)};
       if(s) for(const kind of ['logo','banner','plan']) {
@@ -1157,9 +1173,16 @@ async function zoneCode(id,rotate=false) {
     <div class="row no-print">${action('print','Çap et','','primary')}<a download="vitrinops-${id}.png" href="${src}">PNG yüklə</a>${action('rotate','Kodu yenilə',id,'danger')}</div>`);
 }
 
+const noticeColors={'Təsdiqləndi':'approved','Vaxtı keçib':'overdue','Yeni tapşırıq':'assigned'};
+function noticeMessage(message) {
+  const separator=message.indexOf(':');
+  const prefix=message.slice(0,separator);
+  if(separator<0||!Object.hasOwn(noticeColors,prefix)) return html(message);
+  return `<span class="notice-${noticeColors[prefix]}">${html(prefix)}</span>${html(message.slice(separator))}`;
+}
 function notifications() {
-  dialog('Bildirişlər',`<div class="row">${action('sound',localStorage.getItem('vo-sound')==='on'?'Səsi bağla':'Səsi aç')}${action('seen','Hamısını oxu')}</div>
-    <div class="stack scroll">${state.notifications.map(n=>`<section class="card notice-row ${n.seen?'':'notification'}"><div><p>${html(n.message)}</p><small>${stamp(n.created)}</small></div>${n.job?action('job','Bax',n.job):''}</section>`).join('')||'<p>Bildiriş yoxdur.</p>'}</div>`);
+  dialog('Bildirişlər',`<div class="notice-toolbar">${action('sound',localStorage.getItem('vo-sound')==='on'?'Səsi bağla':'Səsi aç')}${action('seen','Hamısını oxundu et')}</div>
+    <div class="stack scroll">${state.notifications.map(n=>`<section class="card notice-row ${n.seen?'':'notification'}"><div><p>${noticeMessage(n.message??'')}</p><small>${stamp(n.created)}</small></div>${n.job?action('job','Bax',n.job):''}</section>`).join('')||'<p>Bildiriş yoxdur.</p>'}</div>`);
 }
 function profile() {
   const p=own();
@@ -1170,7 +1193,7 @@ function profile() {
   fillAvatars(modal);
 }
 function avatarEditor() {
-  editor('Profil şəkli','<label>Şəkil seç<input name="avatar" type="file" accept="image/*" required></label>',async f=>{
+  editor('Profil şəkli',imagePicker('Profil şəkli seç','avatar',true),async f=>{
     const s=state.store.id;
     const path=await upload('vo-avatars',`${s}/${state.user.id}/${crypto.randomUUID()}.jpg`,f.get('avatar'),320,140000);
     await rpc('vo_avatar',{s,p:path});
