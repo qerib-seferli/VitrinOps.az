@@ -232,3 +232,10 @@ dialog[open]{overscroll-behavior:contain}
   .shift-list td[data-short=Plan]{grid-column:1/-1}
   .shift-list td[data-short=Giriş],.shift-list td[data-short=Çıxış]{grid-column:auto}
 }
+
+.duration-fields{min-width:0;margin:0;padding:6px 8px 8px;border:1px solid var(--line);border-radius:8px}
+.duration-fields legend{padding-inline:4px;font-weight:600}
+@media(max-width:920px),(display-mode:standalone){
+  .shift-actions.shift-actions-three{display:grid;width:100%;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .shift-actions-three button{width:100%;white-space:normal;text-wrap:balance;font-size:clamp(10px,3.05vw,14px);line-height:1.15}
+}
