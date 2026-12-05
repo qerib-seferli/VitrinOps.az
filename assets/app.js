@@ -433,7 +433,6 @@ async function storeJobs(store) {
   return open.concat(closed);
 }
 let pendingPresence, presenceRead;
-let presenceVersion=0;
 function updatePresence(record) {
   state.presence=state.presence.filter(p=>p.uid!==record.uid).concat(record);
 }
@@ -443,7 +442,6 @@ function acceptPresence(record) {
   if(old&&['received','latitude','longitude','accuracy','zone','scanned'].every(key=>old[key]===record[key])) return false;
   pendingPresence?.set(record.uid,record);
   updatePresence(record);
-  presenceVersion++;
   return true;
 }
 async function pollPlanPresence() {
@@ -451,13 +449,15 @@ async function pollPlanPresence() {
   const store=state.store.id;
   const ids=state.people.filter(p=>p.enabled&&onDuty(p.uid)&&workingJob(p.uid)).map(p=>p.uid);
   if(!ids.length) return;
-  const startVersion=presenceVersion;
+  const snapshot=new Map(state.presence.map(p=>[p.uid,p]));
   const read=rows(db.from('vo_presence').select('uid,store,latitude,longitude,accuracy,received,zone,scanned').eq('store',store).in('uid',ids));
   presenceRead=read;
   try {
     const records=await read;
-    if(state.store?.id!==store||state.page!=='plan'||document.hidden||presenceVersion!==startVersion) return;
-    for(const record of records) acceptPresence(record);
+    if(state.store?.id!==store||state.page!=='plan'||document.hidden) return;
+    for(const record of records){
+      if(state.presence.find(p=>p.uid===record.uid)===snapshot.get(record.uid)) acceptPresence(record);
+    }
   } catch {
     // Realtime can still deliver updates. Retry the scoped read on the next interval.
   } finally {
@@ -580,6 +580,7 @@ function render() {
     fillPlanImage(root);
   }
   fillAvatars(root,previousAvatars);
+  syncPlanWakeLock();
 }
 function page() {
   if(state.page==='stores' || !state.store) return storePage();
@@ -1199,7 +1200,27 @@ async function shiftDetail(id) {
     ${events.map(item=>`<p class="timeline">${audit[item.action]||html(item.action)} · ${stamp(item.happened)}${item.note?' · '+html(item.note):''}</p>`).join('')||'<p>Qeyd yoxdur.</p>'}
     ${changes.length?'<h3>Plan dəyişiklikləri</h3>'+scheduleHistory(changes):''}`);
 }
-let gpsStatus='',gpsSession,gpsSample,gpsUpload;
+let gpsStatus='',gpsSession,gpsSample,gpsUpload,gpsFlushTimer;
+let planWakeLock, wakeLockPending;
+async function syncPlanWakeLock() {
+  const needed=()=>gpsWatch!=null&&state.page==='plan'&&!document.hidden;
+  if(!needed()){
+    const lock=planWakeLock;
+    planWakeLock=null;
+    await lock?.release().catch(()=>{});
+    return;
+  }
+  if(!navigator.wakeLock||planWakeLock||wakeLockPending) return;
+  wakeLockPending=true;
+  try {
+    const lock=await navigator.wakeLock.request('screen');
+    if(!needed()) {await lock.release();return;}
+    planWakeLock=lock;
+    lock.addEventListener('release',()=>{if(planWakeLock===lock) planWakeLock=null;},{once:true});
+  } catch {
+    // The device can decline to keep the screen on.
+  } finally {wakeLockPending=false;}
+}
 const locationChoice=()=>`vo-location:${state.user?.id}:${state.store?.id}`;
 function updateGpsStatus(message) {
   gpsStatus=message;
@@ -1228,7 +1249,7 @@ function startLocation() {
   gpsSent=0;
   updateGpsStatus('İlk məkan siqnalı gözlənilir');
   const options={enableHighAccuracy:true,maximumAge:0,timeout:10000};
-  let samplePending=false;
+  let samplePending=false, latestPosition=null;
   const rejected=error=>{
     if(gpsSession!==watch||document.hidden) return;
     if(error.code===1) {
@@ -1238,9 +1259,17 @@ function startLocation() {
       render();
     } else if(!gpsSent||Date.now()-gpsSent>12000) updateGpsStatus('Telefon yeni məkan siqnalı axtarır…');
   };
-  const publish=async location=>{
-    if(gpsSession!==watch||document.hidden||gpsUpload||Date.now()-location.timestamp>15000||
-       Date.now()-gpsSent<1800||state.store?.id!==store) return;
+  const sendLatest=async()=>{
+    if(gpsSession!==watch||document.hidden||gpsUpload||!latestPosition||state.store?.id!==store) return;
+    const wait=1800-(Date.now()-gpsSent);
+    if(wait>0) {
+      clearTimeout(gpsFlushTimer);
+      gpsFlushTimer=setTimeout(sendLatest,wait);
+      return;
+    }
+    const location=latestPosition;
+    latestPosition=null;
+    if(Date.now()-location.timestamp>15000) return;
     const {latitude,longitude,accuracy}=location.coords;
     if(![latitude,longitude,accuracy].every(Number.isFinite)||accuracy<0) return;
     gpsSent=Date.now();
@@ -1251,14 +1280,23 @@ function startLocation() {
       if(gpsSession!==watch||state.store?.id!==store) return;
       const old=state.presence.find(p=>p.uid===uid);
       const record={...old,store,uid,latitude,longitude,accuracy,received:new Date().toISOString()};
-      acceptPresence(record);
-      updateGpsStatus(positionStatus(record));
+      const synced=old?.latitude===latitude&&old.longitude===longitude&&old.accuracy===accuracy&&
+        Math.abs(Date.parse(old.received)-Date.parse(record.received))<2000;
+      if(!synced) acceptPresence(record);
+      updateGpsStatus(positionStatus(synced?old:record));
       if(state.page==='plan') refreshPlanPins();
     } catch(error) {
       if(gpsSession===watch) updateGpsStatus(`Məkan göndərilmədi · ${error.message||'bağlantı yoxlanılır'}`);
     } finally {
       if(gpsUpload===request) gpsUpload=null;
+      if(gpsSession===watch) sendLatest();
+      else gpsSample?.();
     }
+  };
+  const publish=location=>{
+    if(gpsSession!==watch||document.hidden) return;
+    if(!latestPosition||location.timestamp>=latestPosition.timestamp) latestPosition=location;
+    sendLatest();
   };
   gpsSample=()=>{
     if(samplePending||document.hidden||gpsSession!==watch) return;
@@ -1279,6 +1317,8 @@ async function stopLocation(clear=true) {
   if(gpsWatch!=null) navigator.geolocation.clearWatch(gpsWatch);
   gpsWatch=null;gpsStatus='';gpsSession=null;gpsSample=null;
   clearInterval(gpsTimer);
+  clearTimeout(gpsFlushTimer);
+  syncPlanWakeLock();
   if(clear&&state.store&&state.user){
     const store=state.store.id;
     sessionStorage.setItem(locationChoice(),'off');
@@ -1346,36 +1386,80 @@ function qrPin(p,job) {
   }
   return null;
 }
+function planDistance(a,b) {
+  return Math.hypot((b.x-a.x)*state.store.width_m/100,(b.y-a.y)*state.store.depth_m/100);
+}
+function clearPath(from,to) {
+  const dx=to.x-from.x,dy=to.y-from.y;
+  const steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))*8));
+  for(let i=0;i<=steps;i++){
+    const t=i/steps;
+    if(!walkable({x:from.x+dx*t,y:from.y+dy*t})) return false;
+  }
+  return true;
+}
 function movePin(old,fresh) {
-  const from={x:parseFloat(old.style.left),y:parseFloat(old.style.top)};
+  const target={x:parseFloat(old.style.left),y:parseFloat(old.style.top)};
   const to={x:parseFloat(fresh.style.left),y:parseFloat(fresh.style.top)};
-  const wasLive=old.classList.contains('live-pin');
   const live=fresh.classList.contains('live-pin');
-  const moved=from.x!==to.x||from.y!==to.y;
-  const hadHeading=old.classList.contains('pin-heading');
+  const hadPosition=!old.classList.contains('qr-pin');
+  const moved=target.x!==to.x||target.y!==to.y;
+  const track=old.classList.contains('pin-heading');
   old.className=fresh.className;
-  if(hadHeading&&live&&!moved) old.classList.add('pin-heading');
+  if(track&&live&&!moved) old.classList.add('pin-heading');
   old.setAttribute('aria-label',fresh.getAttribute('aria-label'));
   old.title=fresh.title;
   if(!moved) return;
+
+  const layer=old.parentElement;
+  const displayed=getComputedStyle(old);
+  const from=old.isConnected&&layer?.clientWidth&&layer.clientHeight?
+    {x:parseFloat(displayed.left)*100/layer.clientWidth,y:parseFloat(displayed.top)*100/layer.clientHeight}:target;
   old.getAnimations().forEach(animation=>animation.cancel());
   old.style.cssText=fresh.style.cssText;
-  if(!wasLive||!live||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const dx=to.x-from.x,dy=to.y-from.y;
-  const distance=Math.hypot(dx*state.store.width_m/100,dy*state.store.depth_m/100);
-  const steps=Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))*8);
-  for(let i=0;i<=steps;i++){
-    const t=i/steps;
-    if(!walkable({x:from.x+dx*t,y:from.y+dy*t})){
-      old.animate([{opacity:0},{opacity:1}],{duration:350});
-      return;
-    }
+  if(!hadPosition||!live||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const distance=planDistance(from,to);
+  if(!clearPath(from,to)||distance>8){
+    old.animate([{opacity:0},{opacity:1}],{duration:420});
+    return;
   }
-  const angle=Math.atan2(dy*state.store.depth_m,dx*state.store.width_m)*180/Math.PI;
+  const angle=Math.atan2((to.y-from.y)*state.store.depth_m,(to.x-from.x)*state.store.width_m)*180/Math.PI;
   old.style.setProperty('--heading',`${angle}deg`);
   old.classList.add('pin-heading');
   old.animate([{left:from.x+'%',top:from.y+'%'},{left:to.x+'%',top:to.y+'%'}],
-    {duration:Math.min(1550,Math.max(300,distance*500)),easing:'ease-in-out'});
+    {duration:Math.min(1700,Math.max(450,distance*470)),easing:'ease-out'});
+}
+const planTracks=new Map();
+function trackPhone(uid,record,raw) {
+  const key=state.store.id+'/'+uid;
+  const last=planTracks.get(key);
+  // Explicitly stopped sharing clears the former phone point. QR remains separate.
+  if(record?.latitude==null||record?.longitude==null){
+    planTracks.delete(key);
+    return {};
+  }
+  const sampled=Date.parse(record.received);
+  if(!last){
+    if(raw) planTracks.set(key,{point:raw,time:sampled});
+    return {point:raw};
+  }
+  const stillUsable=walkable(last.point)&&Date.now()-last.time<120000;
+  if(!raw||sampled<=last.time) return stillUsable?{point:last.point,stale:!raw}:{point:raw,hadPhone:true};
+  if(!stillUsable){
+    planTracks.set(key,{point:raw,time:sampled});
+    return {point:raw};
+  }
+  const distance=planDistance(last.point,raw);
+  if(distance>8||!clearPath(last.point,raw)){
+    const candidate=last.candidate;
+    if(!candidate||sampled<=candidate.time||planDistance(candidate.point,raw)>3){
+      if(!candidate||sampled>candidate.time) last.candidate={point:raw,time:sampled};
+      return {point:last.point,stale:true};
+    }
+  }
+  const point=distance<.45?last.point:raw;
+  planTracks.set(key,{point,time:sampled});
+  return {point};
 }
 function pointInOutline(point,points) {
   let inside=false;
@@ -1414,8 +1498,7 @@ function planPage() {
       return `<div class="zone ${tall?'zone-tall':''}" data-status="${current||''}" style="left:${z.x}%;top:${z.y}%;width:${z.w}%;height:${z.h}%">${action('zone',`<span>${html(z.name)}</span>`,z.id,'zone-name')}</div>`;
     }).join('')}
     <div class="pin-layer" data-store="${s.id}"></div></div>
-    <div class="compact-chips plan-no-signal" hidden></div>
-    <small>Bir xana ≈ 1 m. Telefon məkanı təxminidir. Boz halqa son QR təsdiqidir.</small>
+    <small>Bir xana ≈ 1 m. Rəngli halqa · canlı. Solğun avatar · son məkan. Boz halqa · son QR.</small>
     <div class="compact-chips">${state.zones.map(z=>action('zone',html(z.name),z.id)).join('')}</div></section>`+
     (manage()?`<section class="card stack"><h2>Komandanın konumu</h2><div class="compact-chips">${state.presence.map(p=>action('presence',html(personName(p.uid)),p.uid)).join('')||'<small>Məkan qeydi yoxdur.</small>'}</div></section>`:'');
 }
@@ -1428,15 +1511,17 @@ function refreshPlanPins(previous) {
   fillAvatars(layer);
 }
 function updatePlanPins(layer,oldPins) {
-  const pins=[], missing=[];
+  const pins=[];
   for(const account of state.people){
     const uid=account.uid,job=workingJob(uid);
-    if(!job||!onDuty(uid)||!account.enabled) continue;
+    if(!job||!onDuty(uid)||!account.enabled){planTracks.delete(state.store.id+'/'+uid);continue;}
     const p=state.presence.find(record=>record.uid===uid);
-    const fix=phoneFix(p), live=fix.point, point=live||(p&&qrPin(p,job));
-    if(!live) missing.push(action('presence',html(account.name)+' · '+html(fix.issue),uid));
+    const fix=phoneFix(p), track=trackPhone(uid,p,fix.point);
+    const point=track.point||(!track.hadPhone&&p&&qrPin(p,job));
     if(!point) continue;
-    pins.push(`<button type="button" class="pin ${live?'live-pin':'qr-pin'}" data-action="presence" data-id="${html(uid)}" title="${html(account.name)}" aria-label="${html(account.name)} · ${live?'təxmini məkan':'son QR'}" style="left:${point.x}%;top:${point.y}%"><span data-avatar="${html(uid)}">${glyph('user')}</span></button>`);
+    const kind=track.stale?'stale':track.point?'live':'qr';
+    const label={stale:'son məlum məkan',live:'təxmini canlı məkan',qr:'son QR'}[kind];
+    pins.push(`<button type="button" class="pin ${kind}-pin" data-action="presence" data-id="${html(uid)}" title="${html(account.name)}" aria-label="${html(account.name)} · ${label}" style="left:${point.x}%;top:${point.y}%"><span data-avatar="${html(uid)}">${glyph('user')}</span></button>`);
   }
   const next=document.createElement('template');
   next.innerHTML=pins.join('');
@@ -1448,10 +1533,7 @@ function updatePlanPins(layer,oldPins) {
     if(old.parentElement!==layer) layer.append(old);
   }
   for(const old of oldPins.values()) old.remove();
-  const waiting=el('.plan-no-signal',root);
-  waiting.hidden=!missing.length;
-  const content=missing.length?`<small>Canlı məkan hazır deyil</small>${missing.join('')}`:'';
-  if(waiting.innerHTML!==content) waiting.innerHTML=content;
+
 }
 function outlineEditor() {
   let points=(state.store.outline||outlines.rectangle).map(point=>[...point]);
@@ -1760,6 +1842,7 @@ const handlers={
   sound:async button=>{await enableSound();const control=el('[data-action=sound]',modal);if(control) control.textContent=localStorage.getItem('vo-sound')==='on'?'Səsi bağla':'Səsi aç';},
   logout:async ()=>{
     if(gpsWatch!=null) await stopLocation().catch(()=>{});
+    planTracks.clear();
     if(realtime) await db.removeChannel(realtime);
     realtime=null;
     revision++;
@@ -1783,6 +1866,7 @@ document.addEventListener('click',async event=>{
 });
 modal.addEventListener('close',stopScan);
 document.addEventListener('visibilitychange',()=>{
+  syncPlanWakeLock();
   if(document.hidden) stopScan();
   if(!document.hidden && state.user && !state.user.app_metadata.vo_temporary) {
     gpsSample?.();

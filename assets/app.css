@@ -205,8 +205,6 @@ dialog[open]{overscroll-behavior:contain}
 .media-remove input{width:18px;min-height:18px;margin:0}
 [data-avatar]:empty,[data-avatar]:has(>img:only-child){display:inline-block;width:25px;height:25px;vertical-align:middle}
 [data-avatar] img:not([src]){display:none}
-.plan-no-signal[hidden]{display:none}
-.plan-no-signal small{flex-basis:100%}
 
 .content:has(.job-filters),.card:has(>.job-filters){align-content:start}
 .job-filters{align-content:start;grid-auto-rows:44px}
@@ -239,3 +237,6 @@ dialog[open]{overscroll-behavior:contain}
   .shift-actions.shift-actions-three{display:grid;width:100%;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
   .shift-actions-three button{width:100%;white-space:normal;text-wrap:balance;font-size:clamp(10px,3.05vw,14px);line-height:1.15}
 }
+.pin-layer .stale-pin{opacity:.55}
+.pin-layer .stale-pin span{outline-style:dashed}
+.plan-card,.plan-card .compact-chips{min-width:0}
