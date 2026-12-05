@@ -233,7 +233,7 @@ function imagePicker(label,name,required=false) {
     <span class="image-picker-control">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-5 4 4 4-5 5 6"/></svg>
       <span class="image-picker-name" aria-hidden="true">Şəkil seç</span>
-      <input type="file" name="${name}" accept="image/*" ${required?'required':''}>
+      <input type="file" name="${name}" accept="image/*${name==='avatar'?',.heic,.heif,image/heic,image/heif':''}" ${required?'required':''}>
     </span>
   </label>`;
 }
@@ -292,6 +292,7 @@ function calendar(field) {
       const time=el('.calendar-time',panel).value.trim();
       if(!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)){flash('Saatı ss:dd formatında yaz');return;}
       field.value=String(button.dataset.day).padStart(2,'0')+'.'+String(month.getMonth()+1).padStart(2,'0')+'.'+month.getFullYear()+' '+time;
+      field.dispatchEvent(new Event('change',{bubbles:true}));
       floating?.close();
     }
   });
@@ -622,12 +623,27 @@ function updateTimers() {
     node.textContent=seconds(Number(node.dataset.timer)+(started?Math.max(0,Math.floor((now-started)/1000)):0));
   }
 }
-async function compressed(file,maxSide,maxBytes) {
+async function compressed(file,maxSide,maxBytes,avatar=false) {
   if(!file.size || file.size>25*1024*1024) throw new Error('Şəkil faylı 25 MB-dan kiçik olmalıdır');
-  const uri=URL.createObjectURL(file), image=new Image();
+  let uri=URL.createObjectURL(file);
+  const image=new Image();
   try {
     image.src=uri;
-    await image.decode();
+    try {
+      await image.decode();
+    } catch(error) {
+      if(!avatar || !(/\.hei[cf]$/i.test(file.name)||/^image\/hei[cf]/i.test(file.type))) throw error;
+      try {
+        const {heicTo}=await import('./heic-to.min.js');
+        const jpeg=await heicTo({blob:file,type:'image/jpeg',quality:.87});
+        URL.revokeObjectURL(uri);
+        uri=URL.createObjectURL(jpeg);
+        image.src=uri;
+        await image.decode();
+      } catch {
+        throw new Error('HEIC/HEIF şəkli oxunmadı. Faylın açıldığını yoxla.');
+      }
+    }
     const ratio=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
     const canvas=document.createElement('canvas');
     canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio));
@@ -644,7 +660,7 @@ async function compressed(file,maxSide,maxBytes) {
   } finally { URL.revokeObjectURL(uri); }
 }
 async function upload(bucket,path,file,maxSide=1280,maxBytes=420000) {
-  const blob=await compressed(file,maxSide,maxBytes);
+  const blob=await compressed(file,maxSide,maxBytes,bucket==='vo-avatars');
   errorOf(await db.storage.from(bucket).upload(path,blob,{contentType:'image/jpeg',upsert:false}));
   return path;
 }
@@ -946,33 +962,187 @@ function staffEditor(id) {
       await refresh(); flash('İşçi hesabı yadda saxlanıldı');
     });
 }
+const shiftCycles={once:'Tək dəfəlik',daily:'Hər gün',weekly:'Həftə günləri','2on2off':'2 gün iş / 2 gün istirahət',alternate:'1 gündüz / 1 gecə'};
+const shiftKinds=[{id:'day',name:'Gündüz'},{id:'night',name:'Gecə'}];
+const shiftDefaults={day:'06:00',night:'22:00',early:15,late:15,break_after:360,break_minutes:30,paid:false};
+const shiftDays=['B.e.','Ç.a.','Ç.','C.a.','C.','Ş.','B.'];
+const bakuClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Baku',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const shiftLocal=value=>bakuClock.format(new Date(value)).replace(' ','T');
+const shiftStampDay=value=>shiftLocal(value).slice(0,10);
+function shiftDate(form,key) {
+  const parts=/^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})$/.exec(value(form,key));
+  if(!parts) throw new Error('Tarixi gg.aa.iiii ss:dd formatında yaz');
+  const [,day,month,year,hour,minute]=parts;
+  const iso=`${year}-${month}-${day}T${hour}:${minute}`;
+  const time=new Date(iso+'+04:00');
+  if(!Number.isFinite(+time)||shiftLocal(time)!==iso) throw new Error('Tarix və saatı yoxla');
+  return time.toISOString();
+}
+function writeShiftDate(field,iso) {
+  field.value=`${iso.slice(8,10)}.${iso.slice(5,7)}.${iso.slice(0,4)} ${iso.slice(11,16)}`;
+}
+const scheduleAdmin=()=>rpc('vo_schedule_admin',{s:state.store.id});
+const shiftKindOptions=(kind='day')=>options(shiftKinds,'id','name',kind);
+function shiftStatus(s) {
+  const {source,review,arrival}=s.vo_schedule||{};
+  return [s.ended?'Bitib':s.paused?'Fasilə':s.started?'Aktiv':'Planlı',
+    source==='unplanned'?(review==='pending'?'Plansız giriş':review==='corrected'?'Plan düzəldilib':'Plansız giriş təsdiqlənib'):'',
+    arrival==='late'?'Gec giriş':arrival==='early'?'Erkən giriş':''].filter(Boolean);
+}
+async function scheduleEditor({shift,rule,scope='one'}={}) {
+  const store=state.store.id;
+  const {policy,templates}=await scheduleAdmin();
+  const selected=shift?.uid||rule?.uid;
+  const day=rule?[rule.first_day,shiftStampDay(Date.now())].sort().at(-1):null;
+  const start=shift?.expected_start?shiftLocal(shift.expected_start):rule?`${day}T${rule.starts.slice(0,5)}`:shiftLocal(Date.now());
+  const startTime=+new Date(start+'+04:00');
+  const mins=rule?.minutes||(shift?Math.round((Date.parse(shift.expected_end)-Date.parse(shift.expected_start))/60000):480);
+  const end=shift?.expected_end?shiftLocal(shift.expected_end):shiftLocal(startTime+mins*60000);
+  const hour=start.slice(-5);
+  const isNight=policy.night>policy.day?hour>=policy.night||hour<policy.day:hour>=policy.night&&hour<policy.day;
+  const kind=shift?.vo_schedule?.kind||rule?.kind||(isNight?'night':'day');
+  const people=state.people.filter(p=>p.enabled);
+  const cycles=Object.entries(shiftCycles).map(([id,name])=>({id,name}));
+  const one=shift||rule&&scope==='one';
+  editor(shift||rule?'Növbə düzəlişi':'Növbə planlaşdır',
+    (selected?`<p><strong>${html(personName(selected))}</strong></p>`:select('İşçi','employee',options(people,'uid','name'),'required')+
+      '<details class="schedule-extra"><summary>Əlavə işçilər seç</summary><div class="schedule-checks">'+
+      people.map(p=>`<label><input type="checkbox" name="extra" value="${html(p.uid)}"> ${html(p.name)}</label>`).join('')+'</div></details>')+
+    select('Növbə tipi','kind',shiftKindOptions(kind))+
+    (templates.length?select('Şirkət şablonu','template','<option value="">Şablon seç</option>'+templates.map((t,i)=>`<option value="${i}">${html(t.name)}</option>`).join('')):'')+
+    '<div class="schedule-duration" aria-label="Müddət">'+[2,4,6,8,10].map(h=>`<button type="button" data-hours="${h}" aria-pressed="${mins===h*60}">${h} saat</button>`).join('')+'</div>'+
+    `<div class="pair">${input('Başlama · Bakı','start',start,'text','required data-local-date')}${input('Bitmə · Bakı','end',end,'text','required data-local-date')}</div>`+
+    (one?'':select('Təkrarlanma','cycle',options(rule?cycles.filter(c=>c.id!=='once'):cycles,'id','name',rule?.cycle||'once'))+
+      `<div class="schedule-checks" id="schedule-days" hidden>${shiftDays.map((d,i)=>`<label><input type="checkbox" name="weekdays" value="${i+1}" ${rule?.days?.includes(i+1)?'checked':''}> ${d}</label>`).join('')}</div>`)+
+    `<details class="schedule-extra"><summary>Fasilə qaydası və qeyd</summary><p><small>${policy.break_after/60} saat və daha uzun növbə üçün ${policy.break_minutes} dəqiqə · ${policy.paid?'Ödənişli':'Ödənişsiz'}</small></p>${input('Qeyd','note',rule?.note||shift?.vo_schedule?.note||'','text','maxlength="500"')}</details>`,
+    async f=>{
+      const begins=shiftDate(f,'start'),finishes=shiftDate(f,'end');
+      const extras=f.getAll('extra');
+      const employees=selected?[selected]:extras.length?[...new Set([value(f,'employee'),...extras])]:[value(f,'employee')];
+      await rpc('vo_schedule_save',{s:store,employees,begins,finishes,cycle_name:value(f,'cycle')||'once',
+        weekdays:f.getAll('weekdays').map(Number),shift_kind:value(f,'kind'),memo:value(f,'note'),
+        rule_id:rule?.id||null,shift_key:shift?String(shift.id):null,scope,
+        occurrence_day:rule&&scope==='one'?shiftStampDay(begins):null});
+      await refresh(); flash('Növbə yadda saxlanıldı');
+    });
+  const form=el('#edit',modal);
+  let duration=mins;
+  function updateEnd(){
+    if(!duration) return;
+    try {
+      const start=Date.parse(shiftDate(new FormData(form),'start'));
+      writeShiftDate(form.elements.end,shiftLocal(start+duration*60000));
+    } catch { /* Tarix yazılıb tamamlananda hesablanır. */ }
+  }
+  function setDuration(minutes){
+    duration=minutes;
+    for(const button of form.querySelectorAll('[data-hours]')) button.setAttribute('aria-pressed',String(Number(button.dataset.hours)*60===duration));
+    updateEnd();
+  }
+  function applyKind(kind){
+    const field=form.elements.start;
+    if(!one) {
+      field.value=field.value.slice(0,-5)+policy[kind];
+      updateEnd();
+    }
+  }
+  form.elements.kind.addEventListener('change',()=>applyKind(form.elements.kind.value));
+  if(form.elements.template) form.elements.template.addEventListener('change',()=>{
+    if(form.elements.template.value==='') return;
+    const template=templates[Number(form.elements.template.value)];
+    form.elements.kind.value=template.kind;
+    form.elements.kind.dispatchEvent(new Event('change'));
+    setDuration(template.minutes);
+  });
+  form.elements.start.addEventListener('change',updateEnd);
+  form.elements.end.addEventListener('change',()=>setDuration(null));
+  for(const button of form.querySelectorAll('[data-hours]')) button.onclick=()=>setDuration(Number(button.dataset.hours)*60);
+  if(form.elements.cycle) {
+    const syncDays=()=>{el('#schedule-days',form).hidden=form.elements.cycle.value!=='weekly';};
+    form.elements.cycle.addEventListener('change',syncDays);syncDays();
+  }
+}
+async function scheduleSettings() {
+  const store=state.store.id;
+  const data=await scheduleAdmin();
+  const p=data.policy;
+  const list=data.rules.map(r=>`<div class="schedule-rule"><div><strong>${html(personName(r.uid))}</strong><small>${html(shiftCycles[r.cycle])} · ${html(r.starts.slice(0,5))} · ${r.minutes} dəq · ${html(r.first_day)}${r.last_day?' – '+html(r.last_day):''}</small></div>
+    ${r.last_day?'':action('schedule-once','Bir günü dəyiş',r.id)+action('schedule-future','Davamını dəyiş',r.id)+action('schedule-history','Tarixçə',r.id)}</div>`).join('');
+  dialog('Növbə qaydaları',`<div class="row">${action('schedule-policy','Filial qaydaları')}${['admin','owner'].includes(state.role)?action('schedule-template','Şirkət şablonu'):''}</div>
+    <p><small>Gecə ${html(p.night)}–${html(p.day)} · giriş həddi −${p.early}/+${p.late} dəq · fasilə ${p.break_minutes} dəq</small></p>
+    <h3>Davamlı qrafiklər</h3>${list||'<p>Davamlı qrafik yoxdur.</p>'}`);
+}
+async function schedulePolicy(){
+  const {policy:p}=await scheduleAdmin(), s=state.store.id;
+  editor('Filialın növbə qaydaları',
+    `<div class="pair">${input('Gündüz başlayır','day',p.day,'time','required')}${input('Gecə başlayır','night',p.night,'time','required')}</div>
+    <div class="pair">${input('Erkən giriş həddi (dəq)','early',p.early,'number','min="0" max="120" required')}${input('Gec giriş həddi (dəq)','late',p.late,'number','min="0" max="120" required')}</div>
+    <div class="pair">${input('Fasilə nəzərdə tutulur (növbə, dəq)','break_after',p.break_after,'number','min="0" max="1440" required')}${input('Fasilə müddəti (dəq)','break_minutes',p.break_minutes,'number','min="0" max="180" required')}</div>
+    <label class="schedule-check"><input name="paid" type="checkbox" ${p.paid?'checked':''}> Ödənişli fasilə</label>`,async f=>{
+    await rpc('vo_schedule_admin',{s,cfg:{day:value(f,'day'),night:value(f,'night'),early:number(f,'early'),late:number(f,'late'),
+      break_after:number(f,'break_after'),break_minutes:number(f,'break_minutes'),paid:f.has('paid')}});
+    flash('Filial qaydaları saxlanıldı');
+  });
+}
+function scheduleTemplate(){
+  const s=state.store.id;
+  editor('Şirkət şablonu',input('Şablon adı','name','','text','required maxlength="60"')+
+    select('Növbə tipi','kind',shiftKindOptions())+
+    input('Müddət (dəq)','minutes',480,'number','required min="30" max="960"'),async f=>{
+    await rpc('vo_schedule_admin',{s,tpl:{name:value(f,'name'),kind:value(f,'kind'),minutes:number(f,'minutes')}});
+    flash('Şirkət şablonu saxlanıldı');
+  });
+}
+async function scheduleRule(id,scope){
+  const {rules}=await scheduleAdmin();
+  const rule=rules.find(r=>r.id===id);
+  if(!rule) throw new Error('Qrafik tapılmadı');
+  return scheduleEditor({rule,scope});
+}
+function shiftReview(id,correct){
+  const s=state.store.id, shift=state.shifts.find(x=>String(x.id)===id);
+  if(!shift) return;
+  const ends=shift.ended||Date.parse(shift.started)+8*3600000;
+  editor(correct?'Plan saatını düzəlt':'Plansız girişi təsdiqlə',
+    (correct?`<div class="pair">${input('Plan başlanğıcı · Bakı','start',shiftLocal(shift.started),'text','required data-local-date')}${input('Plan bitişi · Bakı','end',shiftLocal(ends),'text','required data-local-date')}</div>`:'')+input('Qeyd','note'),async f=>{
+    await rpc('vo_schedule_review',{s,shift_key:id,decision:correct?'corrected':'approved',memo:value(f,'note'),
+      begins:correct?shiftDate(f,'start'):null,finishes:correct?shiftDate(f,'end'):null});
+    await refresh();flash('Qərar saxlanıldı');
+  });
+}
+function scheduleHistory(items){
+  return items.map(item=>{
+    const times=row=>{
+      if(!row) return '';
+      if(row.expected_start) return `${stamp(row.expected_start)} – ${stamp(row.expected_end)}`;
+      if(row.first_day) return `${shiftCycles[row.cycle]} · ${row.first_day} · ${row.starts.slice(0,5)} · ${row.minutes} dəq${row.last_day?' · son gün '+row.last_day:''}`;
+      return row.vo_schedule?.review==='approved'?'Plansız giriş təsdiqlənib':'—';
+    };
+    const before=times(item.previous), after=times(item.current);
+    return `<p class="timeline">${stamp(item.happened)} · ${html(personName(item.actor))}<br><small>${html(before&&before!==after?before+' → '+after:after)}${item.current?.vo_schedule?.review_note?' · '+html(item.current.vo_schedule.review_note):''}</small></p>`;
+  }).join('');
+}
 function orderedShifts() {
   const group=shift=>shift.started&&!shift.ended?0:!shift.started?1:2;
   const start=shift=>Date.parse(shift.started||shift.expected_start)||0;
-  return [...state.shifts].sort((a,b)=>group(a)-group(b)||(group(a)===1?start(a)-start(b):start(b)-start(a))||String(a.id).localeCompare(String(b.id)));
+  return state.shifts.filter(shift=>!shift.vo_consumed).sort((a,b)=>group(a)-group(b)||(group(a)===1?start(a)-start(b):start(b)-start(a))||String(a.id).localeCompare(String(b.id)));
 }
 function shiftsPage() {
   const active=openShift();
-  return heading('Növbə və fasilə','Giriş, çıxış və fasilə qeydləri.',manage()?action('shift-plan','Növbə planlaşdır'):'')+
+  return heading('Növbə və fasilə','Giriş, çıxış və fasilə qeydləri.',manage()?action('shift-plan','Növbə planlaşdır')+action('schedule-settings','Növbə qaydaları'):'')+
     (own()?`<section class="card stack"><h2>Mənim növbəm</h2>
     <p>${active?active.paused?'Fasilədəsən · '+stamp(active.paused):'İşdəsən · '+stamp(active.started):'Aktiv növbə yoxdur'}</p>
-    <div class="row">${active ? action('shift',active.paused?'İşə qayıtdım':'Fasiləyə çıxıram',active.paused?'resume':'pause')+action('shift','Növbəni bitir','out') : action('shift','İşə başladım','in','primary')}
+    <div class="row shift-actions">${active ? action('shift',active.paused?'İşə qayıtdım':'Fasiləyə çıxıram',active.paused?'resume':'pause')+action('shift','Növbəni bitir','out') : action('shift','İşə başladım','in','primary')}
     ${active && !active.paused ? action('location',gpsWatch==null?'Konumu paylaş':'Konumu dayandır') : ''}</div>
     <small>${html(gpsStatus||(active?.paused?'Fasilədə paylaşım dayandırılıb.':active?'Cihaz icazəsi üçün Konumu paylaş düyməsinə toxun.':'Məkan paylaşımı növbə ilə başlayır.'))}</small></section>`:'')+
     `<section class="card stack"><h2>Növbələr</h2><div class="table shift-list"><table><thead><tr><th>İşçi</th><th>Plan</th><th>Giriş</th><th>Çıxış</th></tr></thead>
-    <tbody>${orderedShifts().map(s=>`<tr><td>${action('shift-detail',html(personName(s.uid)),s.id,'ghost')} <small class="shift-state">${s.ended?'Bitib':s.paused?'Fasilə':s.started?'Aktiv':'Planlı'}</small></td><td data-short="Plan">${s.expected_start?stamp(s.expected_start)+' – '+stamp(s.expected_end):'—'}</td><td data-short="Giriş">${stamp(s.started)}</td><td data-short="Çıxış">${stamp(s.ended)}</td></tr>`).join('')}</tbody></table></div></section>`;
+    <tbody>${orderedShifts().map(s=>`<tr><td>${action('shift-detail',html(personName(s.uid)),s.id,'ghost')} ${shiftStatus(s).map(status=>`<small class="shift-state">${status}</small>`).join(' ')}</td><td data-short="Plan">${s.expected_start?stamp(s.expected_start)+' – '+stamp(s.expected_end):'—'}</td><td data-short="Giriş">${stamp(s.started)}</td><td data-short="Çıxış">${stamp(s.ended)}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
 function shiftEditor(act) {
   const title=audit[act];
-  if(act==='plan') {
-    editor('Növbə planlaşdır',select('İşçi','employee',options(state.people.filter(p=>p.enabled),'uid','name'),'required')+
-      `<div class="pair">${input('Başlama','start',localDate(Date.now()),'text','required data-local-date')}${input('Bitmə','end',localDate(Date.now()+8*3600000),'text','required data-local-date')}</div>`+
-      input('Qeyd','note'),async f=>{
-        await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note'),employee:value(f,'employee'),planned_start:date(f,'start'),planned_end:date(f,'end')});
-        await refresh(); flash('Növbə planlaşdırıldı');
-      });
-  } else editor(title,input('Qeyd və səbəb','note'),async f=>{
-    await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note')});
+  editor(title,input('Qeyd və səbəb','note'),async f=>{
+    if(act==='in') await rpc('vo_schedule_clock_in',{s:state.store.id,n:value(f,'note')});
+    else await rpc('vo_shift',{s:state.store.id,act,n:value(f,'note')});
     if(act==='pause'||act==='out') stopLocation(false);
     await refresh();
     if(['in','resume'].includes(act)&&gpsWatch==null&&navigator.geolocation&&openShift()&&!openShift().paused) startLocation();
@@ -980,8 +1150,21 @@ function shiftEditor(act) {
   },'Təsdiqlə');
 }
 async function shiftDetail(id) {
-  const events=await rows(db.from('vo_shift_events').select('*').eq('shift',id).order('id'));
-  dialog('Növbə tarixçəsi',events.map(item=>`<p class="timeline">${audit[item.action]} · ${stamp(item.happened)}${item.note?' · '+html(item.note):''}</p>`).join('')||'<p>Qeyd yoxdur.</p>');
+  const shift=state.shifts.find(x=>String(x.id)===id);
+  if(!shift) return;
+  const [events,changes]=await Promise.all([
+    rows(db.from('vo_shift_events').select('*').eq('shift',id).order('id')),
+    manage()?rpc('vo_schedule_history',{s:state.store.id,shift_key:id}):[],
+  ]);
+  const meta=shift.vo_schedule||{}, policy=meta.policy||shiftDefaults;
+  const duration=(Date.parse(shift.expected_end)-Date.parse(shift.expected_start))/60000;
+  const breakInfo=policy.break_minutes&&duration>=policy.break_after?` · ${policy.break_minutes} dəq ${policy.paid?'ödənişli':'ödənişsiz'} fasilə`:'';
+  const buttons=manage()?(meta.review==='pending'?action('shift-approve','Təsdiqlə',id,'primary')+action('shift-correct','Plan vaxtını düzəlt',id):
+    shift.expected_start?action('shift-change','Plan saatını dəyiş',id):''):'';
+  dialog('Növbə tarixçəsi',`<p>${shiftStatus(shift).join(' · ')}${meta.kind?' · '+(meta.kind==='night'?'Gecə':'Gündüz'):''}${breakInfo}</p>
+    ${buttons?`<div class="row">${buttons}</div>`:''}
+    ${events.map(item=>`<p class="timeline">${audit[item.action]||html(item.action)} · ${stamp(item.happened)}${item.note?' · '+html(item.note):''}</p>`).join('')||'<p>Qeyd yoxdur.</p>'}
+    ${changes.length?'<h3>Plan dəyişiklikləri</h3>'+scheduleHistory(changes):''}`);
 }
 let gpsStatus='',gpsSession;
 function startLocation() {
@@ -1439,7 +1622,12 @@ const handlers={
     await zoneCode(id,true);return false;
   },'Yeni QR yarat'),
   print:()=>print(),presence,
-  'shift-plan':()=>shiftEditor('plan'),shift:shiftEditor,'shift-detail':shiftDetail,
+  'shift-plan':()=>scheduleEditor(),shift:shiftEditor,'shift-detail':shiftDetail,
+  'shift-change':id=>scheduleEditor({shift:state.shifts.find(x=>String(x.id)===id)}),
+  'shift-approve':id=>shiftReview(id,false),'shift-correct':id=>shiftReview(id,true),
+  'schedule-settings':scheduleSettings,'schedule-policy':schedulePolicy,'schedule-template':scheduleTemplate,
+  'schedule-once':id=>scheduleRule(id,'one'),'schedule-future':id=>scheduleRule(id,'future'),
+  'schedule-history':async id=>dialog('Qrafik tarixçəsi',scheduleHistory(await rpc('vo_schedule_history',{s:state.store.id,shift_key:id}))||'<p>Qeyd yoxdur.</p>'),
   location:async ()=>{if(gpsWatch==null) startLocation();else {await stopLocation();await refresh();}},
   new:uid=>{if(!uid||canAssign(uid)) return newJob(uid);},job:jobDetail,
   scan:id=>scanner(state.jobs.find(j=>j.id===id),'start'),
@@ -1491,6 +1679,13 @@ setInterval(()=>{if(state.user&&state.page==='plan'&&!document.hidden&&[...root.
   const p=state.presence.find(record=>record.uid===pin.dataset.id);
   return !p||Date.now()-Date.parse(p.received)>30000;
 })) render();},5000);
+if(standalone()){
+  document.documentElement.classList.add('standalone');
+  for(const type of ['gesturestart','gesturechange']) document.addEventListener(type,event=>event.preventDefault(),{passive:false});
+  document.addEventListener('touchmove',event=>{
+    if(event.touches.length>1) event.preventDefault();
+  },{passive:false});
+}
 theme();
 boot().catch(error=>{
   root.innerHTML='<main class="auth"><section class="card stack"><h1>VitrinOps</h1><p id="startup-error"></p><button id="retry">Yenidən yoxla</button></section></main>';

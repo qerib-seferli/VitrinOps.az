@@ -207,3 +207,28 @@ dialog[open]{overscroll-behavior:contain}
 [data-avatar] img:not([src]){display:none}
 .plan-no-signal[hidden]{display:none}
 .plan-no-signal small{flex-basis:100%}
+
+.content:has(.job-filters),.card:has(>.job-filters){align-content:start}
+.job-filters{align-content:start;grid-auto-rows:44px}
+.job-filters button{height:44px;min-height:44px;padding-block:0}
+.standalone{touch-action:pan-x pan-y}
+.schedule-duration{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.schedule-duration button{padding-inline:2px;white-space:nowrap;font-size:.8rem}
+.schedule-duration button[aria-pressed=true]{border-color:var(--brand);font-weight:700}
+.schedule-extra{padding:8px;border:1px solid var(--line);border-radius:8px}
+.schedule-extra summary{cursor:pointer}
+.schedule-checks{display:flex;flex-wrap:wrap;gap:6px 12px;padding:5px 0}
+.schedule-checks[hidden]{display:none}
+.schedule-checks label,.schedule-check{display:flex;align-items:center;gap:4px}
+.schedule-checks input,.schedule-check input{width:17px;min-height:17px;margin:0}
+.schedule-rule{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.schedule-rule div{flex:1 1 180px}
+.schedule-rule small{display:block}
+@media(max-width:920px), (display-mode:standalone) {
+  .shift-actions{display:flex;flex-wrap:nowrap;gap:4px}
+  .shift-actions button{min-width:0;padding:4px 3px;white-space:nowrap;font-size:clamp(9px,2.75vw,13px)}
+}
+@media(max-width:920px) {
+  .shift-list td[data-short=Plan]{grid-column:1/-1}
+  .shift-list td[data-short=Giriş],.shift-list td[data-short=Çıxış]{grid-column:auto}
+}
