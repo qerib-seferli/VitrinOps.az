@@ -177,3 +177,33 @@ dialog.vo-overlay{position:fixed;inset:0;margin:auto;z-index:12;width:min(calc(1
 @media(max-width:350px){
   #shop-link{grid-template-columns:minmax(0,1fr)}
 }
+
+html.dialog-scroll-lock{overflow:hidden;overscroll-behavior:none}
+html.dialog-scroll-lock body{position:fixed;width:100%;overflow:hidden}
+dialog[open]{overscroll-behavior:contain}
+.date-field{position:relative;display:block;min-width:0}
+.date-field input{width:100%;padding-inline-end:42px}
+.date-field .calendar{position:absolute;inset-inline-end:3px;top:50%;transform:translateY(-50%)}
+.date-field summary{display:grid;place-items:center;width:36px;height:40px;padding:0;border:0;background:transparent}
+.date-field summary:focus-visible{outline:2px solid var(--brand)}
+.detail-facts .fact-zone{grid-column:1/-1}
+#modal video{display:block;width:100%;height:auto;max-height:52dvh;object-fit:cover}
+#modal #photo-camera[hidden]{display:none}
+.plan-available{display:flex;flex-wrap:wrap;gap:7px;padding:6px 0}
+.plan-available button{padding:0;width:38px;height:38px;min-height:38px;overflow:hidden;border-radius:50%}
+.plan-available button span,.plan-available .avatar{width:100%;height:100%;border-radius:50%}
+.plan-available button span{display:grid;place-items:center}
+[data-avatar]{position:relative}
+[data-avatar] img[src]{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pin-layer .pin{transition:none}
+.pin-layer .pin-heading::after{content:"";position:absolute;left:50%;top:50%;width:7px;height:8px;background:var(--brand);clip-path:polygon(100% 50%,0 0,0 100%);transform:translate(-50%,-50%) rotate(var(--heading)) translateX(14px);pointer-events:none}
+@media(min-width:721px) and (display-mode:browser){
+  .job-filters{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .job-filters button{white-space:normal}
+}
+.media-remove{display:flex;align-items:center;gap:8px}
+.media-remove input{width:18px;min-height:18px;margin:0}
+[data-avatar]:empty,[data-avatar]:has(>img:only-child){display:inline-block;width:25px;height:25px;vertical-align:middle}
+[data-avatar] img:not([src]){display:none}
+.plan-no-signal[hidden]{display:none}
+.plan-no-signal small{flex-basis:100%}
