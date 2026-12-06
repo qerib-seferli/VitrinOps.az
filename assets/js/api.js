@@ -1,0 +1,60 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.95.3';
+
+const project = 'https://apajpnmkjlisedpvlqkj.supabase.co';
+const key = 'sb_publishable_SOlFhM1SWjnFu3D_eChjKw_KQucdd_m';
+export const kiosk = new URLSearchParams(location.search).has('kiosk');
+export const client = createClient(project, key, {
+  auth: { persistSession: !kiosk, autoRefreshToken: !kiosk, detectSessionInUrl: false },
+});
+export const rpc = (name, values) => result(client.rpc(name, values));
+export const read = (name, configure = query => query) =>
+  result(configure(client.from(name).select('*')));
+export const add = (name, payload) => result(client.from(name).insert(payload));
+export async function result(request) {
+  const { data, error } = await request;
+  if (error) throw new Error(error.message);
+  return data;
+}
+export async function provision(values) {
+  const { session } = await result(client.auth.getSession());
+  const response = await fetch(project + '/functions/v1/provision-user', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: key, Authorization: 'Bearer ' + session.access_token },
+    body: JSON.stringify(values),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message || 'Hesab yaradılmadı');
+}
+
+async function scale(image, edge, quality) {
+  const canvas = document.createElement('canvas');
+  const ratio = Math.min(1, edge / Math.max(image.width, image.height));
+  canvas.width = Math.max(1, Math.round(image.width * ratio));
+  canvas.height = Math.max(1, Math.round(image.height * ratio));
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+}
+export async function uploadProof(task, file) {
+  if (!file || file.size === 0) return null;
+  if (file.size > 25_000_000) throw new Error('25 MB-dan kiçik orijinal foto seçin.');
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode().catch(() => { throw new Error('Bu şəkil formatı cihazda açıla bilmədi. JPEG seçin.'); });
+    let jpeg = await scale(image, 1280, 0.8);
+    if (!jpeg || jpeg.size > 450000) jpeg = await scale(image, 1000, 0.62);
+    if (!jpeg || jpeg.size > 450000) jpeg = await scale(image, 720, 0.55);
+    if (!jpeg || jpeg.size > 450000) throw new Error('Şəkli optimallaşdırmaq mümkün olmadı.');
+    const attachment = await rpc('reserve_proof', { task });
+    await result(client.storage.from('task-proofs').upload(attachment.object_path, jpeg, {
+      contentType: 'image/jpeg', cacheControl: '0', upsert: false,
+    }));
+    return attachment.id;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

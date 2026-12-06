@@ -1,0 +1,7 @@
+{
+  "name":"vitrinops",
+  "version":"2.0.0",
+  "private":true,
+  "scripts":{"test":"node tests/database.mjs"},
+  "devDependencies":{"@electric-sql/pglite":"0.6.1"}
+}

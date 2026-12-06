@@ -1,0 +1,10 @@
+project_id = "apajpnmkjlisedpvlqkj"
+
+[auth]
+enable_signup = false
+
+[functions.proof-cleanup]
+verify_jwt = false
+
+[functions.provision-user]
+verify_jwt = false

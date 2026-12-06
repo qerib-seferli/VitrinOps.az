@@ -1,0 +1,557 @@
+import { client, kiosk, rpc, read, add, result, provision, uploadProof } from './api.js';
+
+const app = document.querySelector('#app');
+const nav = document.querySelector('#nav');
+const notice = document.querySelector('#notice');
+const args = new URLSearchParams(location.search);
+const state = { session: null, page: 'today', branch: '', draft: [], deadline: 0, generation: 0 };
+const title = {
+  waiting: 'Gözləyir', doing: 'İcradadır', blocked: 'Maneə var', handoff: 'Təhvil gözlənilir',
+  review: 'Yoxlanılır', done: 'Tamamlanıb', owner: 'Şirkət admini', branch_admin: 'Filial admini',
+  manager: 'Müdir', shift_lead: 'Növbə administratoru', worker: 'İşçi',
+};
+const categories = {
+  delay:'Gecikmə', early:'Erkən çıxış', obstacle:'Maneə', extension:'Əlavə vaxt',
+  substitution:'Əvəzləmə', rework:'Düzəliş', break:'Fasilə', feedback:'Müştəri rəyi', appeal:'Etiraz',
+};
+const date = (value, zone = 'Asia/Baku') => value ? new Intl.DateTimeFormat('az-AZ', {
+  dateStyle: 'short', timeStyle: 'short', timeZone: zone,
+}).format(new Date(value)) : '—';
+const azInput = id => id ? new Date(id + ':00+04:00').toISOString() : null;
+const options = (rows, label = x => x.name) => rows.map(x => [x.id, label(x)]);
+const translated = obj => Object.entries(obj);
+const labelMember = x => x.full_name + (x.job_title ? ' · ' + x.job_title : '');
+const byId = (rows, id) => rows.find(row => row.id === id);
+
+function element(tag, value, className) {
+  const el = document.createElement(tag);
+  if (value != null) el.textContent = value;
+  if (className) el.className = className;
+  return el;
+}
+function button(value, action, style = '') {
+  const el = element('button', value, style);
+  el.type = 'button';
+  el.onclick = () => run(el, action);
+  return el;
+}
+async function run(control, action) {
+  control.disabled = true;
+  notice.textContent = '';
+  try { await action(); }
+  catch (error) { notice.textContent = error.message; }
+  finally { control.disabled = false; }
+}
+function field(name, caption, kind = 'text', values = [], required = true) {
+  const label = element('label', caption);
+  const control = element(kind === 'select' ? 'select' : 'input');
+  control.name = name;
+  control.required = required;
+  if (kind === 'select') {
+    if (!required || !values.length) control.add(new Option('Seçin', ''));
+    values.forEach(([key, text]) => control.add(new Option(text, key)));
+  } else {
+    control.type = kind;
+    if (kind === 'file') control.accept = 'image/*';
+    if (kind === 'text') control.maxLength = 160;
+    if (kind === 'password') control.autocomplete = 'off';
+  }
+  label.append(control);
+  return label;
+}
+function panel(heading, ...children) {
+  const box = element('section', null, 'panel');
+  if (heading) box.append(element('h2', heading));
+  box.append(...children);
+  return box;
+}
+function form(heading, controls, handler, submitLabel = 'Saxla') {
+  const f = element('form');
+  const submit = element('button', submitLabel);
+  submit.type = 'submit';
+  f.append(...controls, submit);
+  f.onsubmit = event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const inputs = Object.fromEntries(new FormData(f));
+    run(submit, () => handler(inputs));
+  };
+  return heading ? panel(heading, f) : f;
+}
+function show(...items) {
+  app.replaceChildren(...items);
+  app.setAttribute('aria-busy', 'false');
+}
+function go(page) { state.page = page; return render(); }
+async function refresh(message = 'Saxlanıldı') { await render(); notice.textContent = message; }
+
+function login() {
+  nav.replaceChildren();
+  const heading = kiosk ? 'Ortaq cihazda giriş' : 'Hesabınıza daxil olun';
+  const entry = form(heading, [
+    field('email','E-poçt','email'), field('password','Şifrə','password'),
+  ], async values => {
+    const { session } = await result(client.auth.signInWithPassword(values));
+    state.session = session;
+    state.deadline = Date.now() + 120000;
+    await go('today');
+  }, 'Daxil ol');
+  const other = element('a', kiosk ? 'Şəxsi giriş' : 'Ortaq cihaz rejimi');
+  other.href = kiosk ? './' : './?kiosk=1';
+  show(element('h1','Mağazanın gündəlik işi'), entry, other);
+}
+async function logout() {
+  state.generation++;
+  stopLive();
+  state.session = null;
+  state.branch = '';
+  state.draft = [];
+  state.deadline = 0;
+  login();
+  await result(client.auth.signOut({ scope:'local' }));
+}
+if (kiosk) {
+  for (const event of ['pointerdown','keydown']) document.addEventListener(event, () => {
+    if (state.session && Date.now() < state.deadline) state.deadline = Date.now() + 120000;
+  });
+  addEventListener('pagehide', () => { state.session = null; state.generation++; });
+  addEventListener('pageshow', event => { if (event.persisted) logout().catch(console.error); });
+}
+let liveChannel;
+let liveKey = '';
+let lastLiveRefresh;
+let pendingLiveUpdate = false;
+function stopLive() {
+  clearTimeout(lastLiveRefresh);
+  pendingLiveUpdate = false;
+  if (liveChannel) client.removeChannel(liveChannel).catch(console.error);
+  liveChannel = undefined;
+  liveKey = '';
+}
+function listenToBranch(branch) {
+  const nextKey = state.session.user.id + ':' + branch;
+  if (liveKey === nextKey) return;
+  stopLive();
+  liveKey = nextKey;
+  const changed = () => {
+    pendingLiveUpdate = true;
+    clearTimeout(lastLiveRefresh);
+    lastLiveRefresh = setTimeout(updateLive, 750);
+  };
+  liveChannel = client.channel('branch:' + branch)
+    .on('postgres_changes', {event:'*',schema:'public',table:'tasks',filter:'branch_id=eq.'+branch},changed)
+    .on('postgres_changes', {event:'*',schema:'public',table:'shifts',filter:'branch_id=eq.'+branch},changed)
+    .subscribe();
+}
+function updateLive() {
+  if (!pendingLiveUpdate || state.page!=='today' || !state.session || document.hidden) return;
+  if (app.getAttribute('aria-busy')==='true' || app.contains(document.activeElement)) {
+    notice.textContent='Yeni məlumat var. Bu gün ekranını yeniləyə bilərsiniz.';
+    return;
+  }
+  pendingLiveUpdate=false;
+  render().catch(error=>{notice.textContent=error.message;});
+}
+addEventListener('focus',updateLive);
+
+const warned = new Set();
+let sound = false;
+let audio;
+function tick() {
+  if (kiosk && state.session && Date.now() >= Math.min(state.deadline, state.session.expires_at * 1000)) {
+    logout().catch(console.error);
+    return;
+  }
+  document.querySelectorAll('[data-clock]').forEach(el => {
+    const elapsed = Math.floor((Date.now() - Number(el.dataset.clock))/1000);
+    const seconds = Math.abs(elapsed);
+    const time = [Math.floor(seconds/60), seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+    el.textContent = elapsed < 0 ? time : 'Gecikir · ' + time;
+    if (elapsed >= 0 && el.dataset.alert && !warned.has(el.dataset.alert) && sound) {
+      warned.add(el.dataset.alert);
+      const voice=window.speechSynthesis?.getVoices().find(v=>v.lang.toLowerCase().startsWith('az'));
+      if (voice && el.dataset.speech) {
+        const utterance=new SpeechSynthesisUtterance(el.dataset.speech);
+        utterance.voice=voice;
+        utterance.lang=voice.lang;
+        window.speechSynthesis.speak(utterance);
+        return;
+      }
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+      gain.gain.value = 0.08;
+      oscillator.connect(gain).connect(audio.destination);
+      oscillator.start();
+      oscillator.stop(audio.currentTime + 0.24);
+    }
+  });
+}
+setInterval(tick, 1000);
+function clock(value, id = '', speech = '') {
+  const el = element('strong', '', 'clock');
+  el.dataset.clock = new Date(value).getTime();
+  el.dataset.alert = id;
+  el.dataset.speech = speech;
+  return el;
+}
+
+function workerActions(shift, reasons) {
+  const selectors = category => options(reasons.filter(r=>r.category===category && r.active), r=>r.label);
+  const act = (op, reason) => rpc('shift_action', { shift:shift.id, operation:op, reason:reason||null }).then(()=>refresh());
+  const head = panel('Növbəm', element('p', date(shift.planned_start)+' — '+date(shift.planned_end)),
+    element('p', 'Giriş '+date(shift.arrived_at)+' · Çıxış '+date(shift.departed_at)));
+  if (shift.on_leave || shift.departed_at) return head;
+  if (!shift.arrived_at) {
+    head.append(form('', [field('reason','Gecikmə səbəbi','select',selectors('delay'),false)],
+      v=>act('arrive',v.reason),'İşə başladım'));
+  } else {
+    head.append(form('', [field('reason','Fasilə səbəbi','select',selectors('break'),false)],
+      v=>act('break_start',v.reason),'Fasiləyə çıxıram'), button('İşə qayıtdım',()=>act('break_end')),
+      form('', [field('reason','Erkən çıxış səbəbi','select',selectors('early'),false)],
+        v=>act('depart',v.reason),'Növbəni bitir'));
+  }
+  return head;
+}
+function table(columns, rows) {
+  const container = element('div', null, 'table-wrap');
+  const t = element('table');
+  const thead = t.createTHead().insertRow();
+  columns.forEach(col => thead.append(element('th',col)));
+  const body = t.createTBody();
+  rows.forEach(row => {
+    const tr = body.insertRow();
+    row.forEach(value => {
+      const td = tr.insertCell();
+      td.append(value instanceof Node ? value : String(value ?? '—'));
+    });
+  });
+  container.append(t);
+  return container;
+}
+function taskCard(task, data) {
+  const { reasons, members, own, manager, requests } = data;
+  const ownTask = own.includes(task.member_id);
+  const call = (operation, more = {}) => rpc('task_action', { task:task.id, operation, ...more }).then(()=>refresh());
+  const selector = category => options(reasons.filter(x=>x.category===category && x.active), x=>x.label);
+  const p = panel(task.title, element('p', task.criterion), element('p', title[task.state] + ' · ' +
+    (byId(members,task.member_id)?.full_name || 'İcraçı')));
+  if (task.state === 'doing' && task.due_at) p.append(clock(task.due_at, ownTask ? task.id : '',
+    (byId(members,task.member_id)?.full_name||'') + ', ' + task.title + ' tapşırığının vaxtı keçib.'));
+  if (task.reason_id) p.append(element('p', byId(reasons,task.reason_id)?.label));
+  if (ownTask && task.state==='waiting') p.append(button('İşə başla',()=>call('start')));
+  if (ownTask && task.state==='doing') {
+    p.append(button('✓ İcra olundu',()=>call('complete')),
+      form('', [field('reason','Maneə','select',selector('obstacle'))],
+        v=>call('block',{reason:v.reason}),'Maneə var'),
+      form('', [field('reason','Uzatma səbəbi','select',selector('extension'))],
+        v=>call('extend',{reason:v.reason,minutes:5}),'+5 dəqiqə istə'));
+  }
+  if (task.state==='handoff' && own.includes(task.recipient_id)) p.append(button('Təhvili qəbul et',()=>call('receive')));
+  if (manager && task.state==='blocked') p.append(button('İcranı davam etdir',()=>call('resume')));
+  if (manager && ['waiting','doing','blocked'].includes(task.state)) {
+    p.append(form('', [
+      field('target','Əvəz edən əməkdaş','select',options(members.filter(m=>m.branch_id===task.branch_id && m.active &&
+        ![task.member_id,task.reviewer_id,task.recipient_id].includes(m.id)),labelMember)),
+      field('reason','Əvəzləmə səbəbi','select',selector('substitution')),
+    ],v=>call('substitute',v),'Əvəzlə'));
+  }
+  if (manager && task.state==='doing') for (const req of requests.filter(x=>x.task_id===task.id && x.decision===null)) {
+    p.append(element('p',req.minutes+' dəqiqə · '+(byId(reasons,req.reason_id)?.label||'')),
+      button('Vaxt ver',()=>call('approve_time',{target:req.id})),
+      button('Vaxt vermə',()=>call('reject_time',{target:req.id}),'secondary'));
+  }
+  if (task.state==='review' && (own.includes(task.reviewer_id) || (manager && !ownTask))) {
+    p.append(form('', [
+      field('operation','Yoxlama nəticəsi','select',[['approve','Təsdiqlə'],['rework','Düzəlişə qaytar']]),
+      field('stars','Ulduz','select',[1,2,3,4,5].map(n=>[n,'★'.repeat(n)]),task.rating_required),
+      field('reason','Düzəliş səbəbi','select',selector('rework'),false),
+      field('photo','Yoxlama fotosu','file',[],task.photo_required),
+    ], async values => {
+      if (values.operation==='rework' && !values.reason) throw new Error('Düzəliş səbəbini seçin.');
+      const proof = await uploadProof(task.id,values.photo);
+      await call(values.operation,{reason:values.reason||null,stars:Number(values.stars)||null,proof});
+    },'Yoxlamanı saxla'));
+  }
+  return p;
+}
+
+async function today(data) {
+  const { branch, members, own, manager, reasons } = data;
+  const [shifts,tasks,requests] = await Promise.all([
+    read('shifts',q=>q.eq('branch_id',branch).order('planned_start').limit(500)),
+    read('tasks',q=>q.eq('branch_id',branch).order('available_at',{ascending:false}).limit(160)),
+    read('extension_requests',q=>q.is('decision',null).limit(100)),
+  ]);
+  const calendar = new Intl.DateTimeFormat('az-AZ',{timeZone:'Asia/Baku',year:'numeric',month:'2-digit',day:'2-digit'});
+  const parts=Object.fromEntries(calendar.formatToParts(new Date()).map(part=>[part.type,part.value]));
+  const day=parts.year+'-'+parts.month+'-'+parts.day;
+  const dayStart = new Date(day+'T00:00:00+04:00').getTime();
+  const todayShifts = shifts.filter(s=>new Date(s.planned_start).getTime()<dayStart+86400000 && new Date(s.planned_end).getTime()>dayStart);
+  const mine = shifts.filter(s=>own.includes(s.member_id) && (
+    (s.arrived_at && !s.departed_at) || todayShifts.includes(s)));
+  const soundButton = button(sound?'Səsi bağla':'Səsi aç', async () => {
+    sound=!sound;
+    if (sound) {
+      audio ||= new AudioContext();
+      await audio.resume();
+    }
+    soundButton.textContent=sound?'Səsi bağla':'Səsi aç';
+  },'secondary');
+  const list = [soundButton,...mine.map(s=>workerActions(s,reasons))];
+  if (manager) {
+    list.push(panel('Bugünkü heyət',table(['№','Əməkdaş','Plan','Giriş','Vəziyyət'],todayShifts
+      .sort((a,b)=>(a.arrival_order||Infinity)-(b.arrival_order||Infinity))
+      .map(s=>[s.arrival_order,byId(members,s.member_id)?.full_name,date(s.planned_start),date(s.arrived_at),
+        s.on_leave?'İcazədə':s.departed_at?'Növbəni bitirib':s.arrived_at?'İşdə':
+          (Date.now()>new Date(s.planned_end).getTime()?'Gəlməyib':
+            (Date.now()>new Date(s.planned_start).getTime()?clock(s.planned_start):'Gözlənilir'))]))));
+  }
+  const cards = element('div',null,'cards');
+  tasks.filter(t=>t.state!=='done').forEach(t=>cards.append(taskCard(t,{...data,requests})));
+  if (!cards.childElementCount) cards.append(panel('Açıq iş yoxdur'));
+  list.push(cards);
+  return list;
+}
+
+function setup(data) {
+  const { platform, companies, branch, members, branches, departments, templates, manager } = data;
+  const panels = [];
+  const company = byId(branches,branch)?.company_id;
+  const ownerCompanies = companies.filter(c=>members.some(m=>data.own.includes(m.id) && m.company_id===c.id && m.access_role==='owner'));
+  if (platform) {
+    panels.push(form('Yeni şirkət',[field('name','Şirkətin adı')],async v=>{
+      await add('companies',v); await refresh();
+    }));
+    panels.push(form('İlk şirkət admini',[
+      field('company_id','Şirkət','select',options(companies)), field('full_name','Ad və soyad'),
+      field('email','E-poçt','email'), field('password','İlkin şifrə · ən az 12 simvol','password'),
+    ],async v=>{ await provision({...v,access_role:'owner'}); await refresh('Şirkət admini yaradıldı'); }));
+    panels.push(form('Şirkətin vəziyyəti',[
+      field('id','Şirkət','select',options(companies)),
+      field('active','Vəziyyət','select',[['true','Aktiv'],['false','Deaktiv']]),
+    ], async v=>{ await result(client.from('companies').update({active:v.active==='true'}).eq('id',v.id)); await refresh(); }));
+  }
+  if (ownerCompanies.length) panels.push(form('Yeni filial',[
+    field('company_id','Şirkət','select',options(ownerCompanies)),field('name','Filialın adı'),
+  ],async v=>{ await add('branches',v); await refresh(); }));
+  if (!branch || !manager) return panels;
+  const ownRole = members.find(m=>data.own.includes(m.id) && (m.branch_id===branch || (m.company_id===company && m.access_role==='owner')));
+  if (ownerCompanies.some(c=>c.id===company) || ownRole?.access_role==='branch_admin') {
+    panels.push(form('Yeni əməkdaş hesabı',[
+      field('full_name','Ad və soyad'),field('email','E-poçt','email'),
+      field('password','İlkin şifrə · ən az 12 simvol','password'),
+      field('job_title','Vəzifə'),field('department_id','Şöbə','select',options(departments),false),
+      field('access_role','Səlahiyyət','select',translated(title).filter(([key])=>[
+        ...(ownerCompanies.some(c=>c.id===company)?['branch_admin']:[]),'manager','shift_lead','worker',
+      ].includes(key))),
+    ],async v=>{ await provision({...v,branch_id:branch,company_id:company}); await refresh('Əməkdaş yaradıldı'); }));
+    panels.push(form('Əməkdaşın giriş icazəsi',[
+      field('member','Əməkdaş','select',options(members.filter(m=>m.branch_id===branch),labelMember)),
+      field('enabled','Vəziyyət','select',[['false','Deaktiv'],['true','Aktiv']]),
+    ],async v=>{ await rpc('set_member_active',{member:v.member,enabled:v.enabled==='true'}); await refresh(); }));
+  }
+  panels.push(
+    form('Yeni şöbə',[field('name','Şöbə adı')],async v=>{ await add('departments',{...v,branch_id:branch}); await refresh(); }),
+    form('Hazır səbəb',[field('category','Kateqoriya','select',translated(categories)),field('label','Seçim mətni')],
+      async v=>{ await add('reasons',{...v,branch_id:branch}); await refresh(); }),
+    form('Növbə planı (Bakı vaxtı)',[
+      field('member_id','Əməkdaş','select',options(members.filter(m=>m.branch_id===branch&&m.active),labelMember)),
+      field('planned_start','Başlanğıc','datetime-local'),field('planned_end','Son','datetime-local'),
+      field('planned_break_start','Fasilənin başlanğıcı','datetime-local',[],false),
+      field('planned_break_end','Fasilənin sonu','datetime-local',[],false),
+      field('on_leave','İcazə','select',[['false','İş növbəsi'],['true','Təsdiqli icazə']]),
+    ],async v=>{
+      await add('shifts',{branch_id:branch,member_id:v.member_id,planned_start:azInput(v.planned_start),
+        planned_end:azInput(v.planned_end),planned_break_start:azInput(v.planned_break_start),
+        planned_break_end:azInput(v.planned_break_end),on_leave:v.on_leave==='true'});
+      await refresh();
+    }),
+  );
+  const employees = options(members.filter(m=>m.branch_id===branch&&m.active),labelMember);
+  const draft = panel('İş zənciri qurucusu');
+  if (state.draft.length) {
+    draft.append(element('p',state.draft.map(s=>s.title).join(' → ')),
+      button('Son addımı çıxar',async()=>{state.draft.pop(); await render();},'secondary'));
+  }
+  draft.append(form('',[
+    field('title','Addımın adı'),field('criterion','Keyfiyyət meyarı'),field('minutes','Dəqiqə','number'),
+    field('member','İcraçı','select',employees),field('recipient','Təhvil alan','select',employees,false),
+    field('reviewer','Yoxlayan','select',employees,false),
+    field('proof','Yoxlama tələbi','select',[['none','Standart'],['both','Foto və ulduz']]),
+    ...state.draft.map(step=>field('after_'+step.key,'«'+step.title+'» tamamlanmalıdır','select',[
+      ['no','Xeyr'],['yes','Bəli'],
+    ])),
+  ],async v=>{
+    if (state.draft.length>=100 || Number(v.minutes)<1 || Number(v.minutes)>1440) throw new Error('Müddəti və addım sayını yoxlayın.');
+    if ((v.reviewer===v.member)||(v.recipient===v.member)||(v.proof==='both'&&!v.reviewer)) throw new Error('Məsulları yoxlayın.');
+    state.draft.push({key:'s'+(state.draft.length+1),title:v.title,criterion:v.criterion,minutes:Number(v.minutes),
+      member:v.member,recipient:v.recipient,reviewer:v.reviewer,photo:v.proof==='both',rating:v.proof==='both',
+      after:state.draft.filter(s=>v['after_'+s.key]==='yes').map(s=>s.key)});
+    await render();
+  },'Addım əlavə et'));
+  if (state.draft.length) draft.append(form('',[
+    field('name','Şablonun adı'),field('existing','Yenilənəcək şablon','select',options(templates),false),
+  ],async v=>{
+    const payload={name:v.name,spec:state.draft};
+    if (v.existing) await result(client.from('workflow_templates').update(payload).eq('id',v.existing));
+    else await add('workflow_templates',{...payload,branch_id:branch});
+    state.draft=[]; await refresh('Şablon saxlandı');
+  },'Şablonu saxla'));
+  panels.push(draft,form('İş zəncirini başlat (Bakı vaxtı)',[
+    field('template','Şablon','select',options(templates)),field('start','Başlama vaxtı','datetime-local'),
+  ],async v=>{ await rpc('launch_workflow',{template:v.template,start_at:azInput(v.start)}); await refresh('İş zənciri yaradıldı'); }));
+  if (templates.length) panels.push(form('Şablonu redaktəyə aç',[field('id','Şablon','select',options(templates))],
+    async v=>{ state.draft=structuredClone(byId(templates,v.id).spec); await render(); },'Addımları yüklə'));
+  return panels;
+}
+
+async function reports(data) {
+  const { branch, members } = data;
+  const range = state.range || {};
+  const filtered = (column,q) => {
+    q=q.eq('branch_id',branch);
+    if (range.from) q=q.gte(column,azInput(range.from+'T00:00'));
+    if (range.to) {
+      const next=new Date(new Date(azInput(range.to+'T00:00')).getTime()+86400000).toISOString();
+      q=q.lt(column,next);
+    }
+    return q.order(column,{ascending:false}).limit(1000);
+  };
+  const [shifts,tasks,feedback] = await Promise.all([
+    read('shifts',q=>filtered('planned_start',q)),read('tasks',q=>filtered('available_at',q)),
+    read('feedback',q=>filtered('created_at',q)),
+  ]);
+  const late=shifts.filter(s=>s.arrived_at&&s.arrived_at>s.planned_start);
+  const done=tasks.filter(t=>t.state==='done');
+  const active=shifts.filter(s=>s.arrived_at&&!s.departed_at);
+  const leave=shifts.filter(s=>s.on_leave);
+  const positive=feedback.filter(r=>r.response==='yes');
+  const detail = panel('Göstəricinin detalları',element('p','Baxmaq üçün göstəricini seçin.'));
+  const quota = element('div',null,'metrics');
+  const showShifts = rows => table(['Əməkdaş','Növbənin başlanğıcı','Faktiki giriş','Faktiki çıxış'],
+    rows.map(s=>[byId(members,s.member_id)?.full_name,date(s.planned_start),date(s.arrived_at),date(s.departed_at)]));
+  const openTask = t => button(t.title,async()=>{
+    const [events,reviews,proofs]=await Promise.all([
+      read('task_events',q=>q.eq('task_id',t.id).order('created_at')),
+      read('reviews',q=>q.eq('task_id',t.id).order('created_at')),
+      read('proofs',q=>q.eq('task_id',t.id)),
+    ]);
+    detail.replaceChildren(element('h2',t.title),element('p',t.criterion),
+      table(['Hadisə','Vaxt'],events.map(e=>[{
+        start:'Başladı',complete:'İcra olundu',receive:'Təhvil alındı',approve:'Təsdiqləndi',
+        substitute:'Əvəz edildi',block:'Maneə',resume:'Davam etdi',rework:'Düzəlişə qaytarıldı',
+        extend:'Vaxt istədi',approve_time:'Vaxt verildi',reject_time:'Vaxt verilmədi',
+      }[e.action]||e.action,date(e.created_at)])),
+      ...reviews.map(review=>{
+        const p=byId(proofs,review.proof_id);
+        const block=panel(review.accepted?'Qəbul edildi':'Düzəlişə qaytarıldı',
+          element('p',review.rating?'★'.repeat(review.rating):'Ulduz seçilməyib'));
+        if (p && !p.deleted_at && new Date(p.expires_at)>new Date()) {
+          block.append(button('Fotoya bax',async()=>{
+            const seconds=Math.min(60,Math.floor((new Date(p.expires_at)-Date.now())/1000));
+            if (seconds<1) throw new Error('Fotonun saxlanma müddəti bitib.');
+            const signed=await result(client.storage.from('task-proofs').createSignedUrl(p.object_path,seconds));
+            const img=element('img'); img.alt='Yoxlama fotosu'; img.src=signed.signedUrl;
+            block.append(img); setTimeout(()=>img.remove(),seconds*1000);
+          },'secondary'));
+        } else if (p) block.append(element('p','Fotonun saxlanma müddəti bitib.'));
+        return block;
+      }),button('Geri',async()=>{await render();},'secondary'));
+  },'link');
+  const showTasks = rows => table(['Tapşırıq','İcraçı','Vəziyyət','İcra vaxtı'],rows.map(t=>
+    [openTask(t),byId(members,t.member_id)?.full_name,title[t.state],date(t.completed_at)]));
+  const percent = (count,total) => total ? count+'/'+total+' · '+Math.round(100*count/total)+'%' : '0 / 0';
+  const metric=(name,value,view)=>quota.append(button(name+' · '+value,async()=>{
+    detail.replaceChildren(element('h2',name),view());
+  }));
+  metric('Gecikmə',percent(late.length,shifts.filter(s=>!s.on_leave&&s.planned_start<=new Date().toISOString()).length),()=>showShifts(late));
+  metric('Tamamlanma',percent(done.length,tasks.length),()=>showTasks(tasks));
+  metric('Aktiv növbə',active.length,()=>showShifts(active));
+  metric('İcazə',leave.length,()=>showShifts(leave));
+  metric('Müştəri məmnuniyyəti',percent(positive.length,feedback.length),()=>table(['Rəy','Vaxt'],
+    feedback.map(row=>[{yes:'Bəli',neutral:'Orta',no:'Xeyr'}[row.response],date(row.created_at)])));
+  metric('Bonus','Qayda gözlənilir',()=>element('p','Bonus meyarları təsdiqləndikdən sonra hesablanacaq.'));
+  const ticket = button('Müştəri rəy keçidi yarat',async()=>{
+    const id=await rpc('issue_feedback_ticket',{branch});
+    const a=element('a','Rəy ekranını aç'); a.href='./?feedback='+encodeURIComponent(id);
+    a.target='_blank'; a.rel='noopener noreferrer';
+    detail.replaceChildren(element('h2','Müştəri rəyi'),a);
+  },'secondary');
+  return [form('',[field('from','Başlanğıc tarix','date',[],false),field('to','Son tarix','date',[],false)],async v=>{
+    if(v.from&&v.to&&v.from>v.to) throw new Error('Tarix sırası yanlışdır.');
+    state.range=v; await render();
+  },'Tarixləri tətbiq et'),quota,ticket,detail];
+}
+
+async function render() {
+  const generation=++state.generation;
+  if (!state.session) { login(); return; }
+  app.setAttribute('aria-busy','true');
+  const [platform,companies,branches,members]=await Promise.all([
+    rpc('is_platform_admin'),read('companies',q=>q.order('name')),read('branches',q=>q.order('name')),
+    read('members',q=>q.order('full_name')),
+  ]);
+  if (generation!==state.generation) return;
+  if (kiosk && (platform || members.some(x=>x.user_id===state.session.user.id&&x.access_role!=='worker'))) {
+    await logout(); notice.textContent='Rəhbər hesabı üçün şəxsi girişdən istifadə edin.'; return;
+  }
+  const my=members.filter(m=>m.user_id===state.session.user.id&&m.active);
+  const own=my.map(m=>m.id);
+  const branch=byId(branches,state.branch)?.id||branches[0]?.id||'';
+  state.branch=branch;
+  const manager=!kiosk&&my.some(m=>m.access_role!=='worker' &&
+    (m.branch_id===branch||m.company_id===byId(branches,branch)?.company_id&&m.access_role==='owner'));
+  const [reasons,departments,templates]=branch?await Promise.all([
+    read('reasons',q=>q.eq('branch_id',branch).order('label')),
+    read('departments',q=>q.eq('branch_id',branch).order('name')),
+    manager?read('workflow_templates',q=>q.eq('branch_id',branch).order('name')):[],
+  ]):[[],[],[]];
+  if (generation!==state.generation) return;
+  nav.replaceChildren();
+  if (branch) nav.append(button('Bu gün',()=>go('today'),'secondary'));
+  const manage=platform||manager||my.some(m=>m.access_role==='owner');
+  if (manage) nav.append(button('Quruluş',()=>go('setup'),'secondary'));
+  if (manager) nav.append(button('Hesabatlar',()=>go('reports'),'secondary'));
+  nav.append(button(kiosk?'Kilidlə':'Çıxış',logout,'secondary'));
+  const content=[element('h1',my[0]?'Salam, '+my[0].full_name:'VitrinOps idarəetməsi')];
+  if (branches.length>1) {
+    const branchPicker=field('branch','Filial','select',options(branches));
+    const select=branchPicker.querySelector('select');
+    select.value=branch;
+    select.onchange=async()=>{
+      state.branch=select.value; state.draft=[];
+      try { await render(); } catch(error) { notice.textContent=error.message; }
+    };
+    content.push(branchPicker);
+  } else if (branch) content.push(element('p',byId(branches,branch).name,'subheading'));
+  const data={platform,companies,branches,members,own,branch,manager,reasons,departments,templates};
+  if (manage&&(state.page==='setup'||!branch)) content.push(...setup(data));
+  else if (manager&&state.page==='reports') content.push(...await reports(data));
+  else if (branch) content.push(...await today(data));
+  else content.push(panel('Hesab filiala bağlanmayıb',element('p','Şirkət administratoruna müraciət edin.')));
+  if (generation!==state.generation) return;
+  show(...content);
+  if (branch && state.page==='today') listenToBranch(branch);
+  else stopLive();
+  tick();
+}
+
+async function boot() {
+  const ticket=args.get('feedback');
+  if (ticket) {
+    const [data]=await rpc('feedback_form',{ticket});
+    if (!data) { show(panel('Rəy keçidinin vaxtı bitib')); return; }
+    const goFeedback=(answer,reason=null)=>rpc('submit_feedback',{ticket,answer,reason}).then(()=>
+      show(panel('Rəyiniz üçün təşəkkür edirik')));
+    show(panel(data.branch_name,element('h1','Xidmətdən razı qaldınız?'),
+      button('Bəli',()=>goFeedback('yes')),button('Orta',()=>goFeedback('neutral'),'secondary'),
+      button('Xeyr',async()=>show(form('Səbəb seçə bilərsiniz',[
+        field('reason','Səbəb','select',options(data.reasons,r=>r.label),false),
+      ],v=>goFeedback('no',v.reason||null),'Göndər')),'secondary')));
+    return;
+  }
+  state.session=(await result(client.auth.getSession())).session;
+  await render();
+}
+boot().catch(error=>show(panel('Tətbiqi açmaq mümkün olmadı',element('p',error.message),
+  button('Yenidən yoxla',boot))));
