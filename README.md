@@ -1,2 +1,0 @@
-# VitrinOps.az
-VitrinOps.az
