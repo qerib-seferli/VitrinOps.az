@@ -15,3 +15,4 @@ jobs:
           node --input-type=module --check < assets/js/app.js
           python3 -m json.tool manifest.webmanifest > /dev/null
           test -s assets/brand/VitrinOps-Logo-1200x300px.png
+ 
