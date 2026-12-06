@@ -1,1 +1,17 @@
-
+name: VitrinOps checks
+on: [push, pull_request]
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - run: |
+          node --input-type=module --check < assets/js/api.js
+          node --input-type=module --check < assets/js/app.js
+          python3 -m json.tool manifest.webmanifest > /dev/null
+          test -s assets/brand/VitrinOps-Logo-1200x300px.png
