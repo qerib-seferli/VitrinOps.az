@@ -1,4 +1,4 @@
-import { client, kiosk, rpc, read, add, result, provision, uploadProof } from './api.js';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof } from './api.js?v=3';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');

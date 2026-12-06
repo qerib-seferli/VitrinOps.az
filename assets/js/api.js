@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.95.3';
+const { createClient } = globalThis.supabase;
 
 const project = 'https://apajpnmkjlisedpvlqkj.supabase.co';
 const key = 'sb_publishable_SOlFhM1SWjnFu3D_eChjKw_KQucdd_m';
