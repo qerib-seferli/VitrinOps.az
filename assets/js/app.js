@@ -4,7 +4,7 @@ const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
 const notice = document.querySelector('#notice');
 const args = new URLSearchParams(location.search);
-const state = { session: null, page: 'today', branch: '', draft: [], deadline: 0, generation: 0 };
+const state = { setupSection: '', session: null, page: 'today', branch: '', draft: [], deadline: 0, generation: 0 };
 const title = {
   waiting: 'Gözləyir', doing: 'İcradadır', blocked: 'Maneə var', handoff: 'Təhvil gözlənilir',
   review: 'Yoxlanılır', done: 'Tamamlanıb', owner: 'Şirkət admini', branch_admin: 'Filial admini',
@@ -98,7 +98,9 @@ function login() {
   }, 'Daxil ol');
   const other = element('a', kiosk ? 'Şəxsi giriş' : 'Ortaq cihaz rejimi');
   other.href = kiosk ? './' : './?kiosk=1';
-  show(element('h1','Mağazanın gündəlik işi'), entry, other);
+  const screen=element('div',null,'login-screen');
+  screen.append(element('h1',kiosk?'Ortaq cihaz':'VitrinOps'),entry,other);
+  show(screen);
 }
 async function logout() {
   state.generation++;
@@ -106,6 +108,7 @@ async function logout() {
   state.session = null;
   state.branch = '';
   state.staffMember = '';
+  state.setupSection = '';
   state.draft = [];
   state.deadline = 0;
   login();
@@ -316,26 +319,56 @@ async function today(data) {
 
 function setup(data) {
   const { platform, companies, branch, members, branches, departments, templates, manager } = data;
-  const panels = [];
+  const sections = new Map();
+  const section = (label,...items) => {
+    if (!sections.has(label)) sections.set(label,[]);
+    sections.get(label).push(...items);
+  };
+  const view = () => {
+    if (!sections.size) return [];
+    const selected = sections.has(state.setupSection) ? state.setupSection : sections.keys().next().value;
+    const layout=element('div',null,'setup-layout');
+    const menu=element('div',null,'setup-menu');
+    menu.setAttribute('role','navigation');
+    menu.setAttribute('aria-label','Quruluş bölmələri');
+    const content=element('div',null,'setup-content');
+    content.id='setup-content';
+    const select = label => {
+      state.setupSection=label;
+      for (const item of menu.children) {
+        if (item.textContent===label) item.setAttribute('aria-current','true');
+        else item.removeAttribute('aria-current');
+      }
+      content.replaceChildren(element('h2',label,'section-title'),...sections.get(label));
+    };
+    for (const label of sections.keys()) {
+      const tab=button(label,async()=>select(label),'secondary');
+      tab.setAttribute('aria-controls',content.id);
+      menu.append(tab);
+    }
+    select(selected);
+    layout.append(menu,content);
+    return [layout];
+  };
   const company = byId(branches,branch)?.company_id;
   const ownerCompanies = companies.filter(c=>members.some(m=>data.own.includes(m.id) && m.company_id===c.id && m.access_role==='owner'));
   if (platform) {
-    panels.push(form('Yeni şirkət',[field('name','Şirkətin adı')],async v=>{
+    section('Şirkətlər',form('Yeni şirkət',[field('name','Şirkətin adı')],async v=>{
       await add('companies',v); await refresh();
     }));
-    panels.push(form('İlk şirkət admini',[
+    section('Şirkətlər',form('İlk şirkət admini',[
       field('company_id','Şirkət','select',options(companies)), field('full_name','Ad və soyad'),
       field('email','E-poçt','email'), field('password','İlkin şifrə · ən az 12 simvol','password'),
     ],async v=>{ await provision({...v,access_role:'owner'}); await refresh('Şirkət admini yaradıldı'); }));
-    panels.push(form('Şirkətin vəziyyəti',[
+    section('Şirkətlər',form('Şirkətin vəziyyəti',[
       field('id','Şirkət','select',options(companies)),
       field('active','Vəziyyət','select',[['true','Aktiv'],['false','Deaktiv']]),
     ], async v=>{ await result(client.from('companies').update({active:v.active==='true'}).eq('id',v.id)); await refresh(); }));
   }
-  if (ownerCompanies.length) panels.push(form('Yeni filial',[
+  if (ownerCompanies.length) section('Filiallar',form('Yeni filial',[
     field('company_id','Şirkət','select',options(ownerCompanies)),field('name','Filialın adı'),
   ],async v=>{ await add('branches',v); await refresh(); }));
-  if (!branch || !manager) return panels;
+  if (!branch || !manager) return view();
   const owner = ownerCompanies.some(c=>c.id===company);
   const branchAdmin = members.some(m=>data.own.includes(m.id) && m.branch_id===branch && m.access_role==='branch_admin');
   const canManage = owner || branchAdmin;
@@ -345,24 +378,27 @@ function setup(data) {
     control.querySelector('input,select').value = value ?? '';
     return control;
   };
-  if (activeDepartments.length) {
+  if (activeDepartments.length && !canManage) {
     departmentPanel.append(table(['Şöbə'],activeDepartments.map(d=>[d.name])));
-  } else departmentPanel.append(element('p','Bu filialda şöbə yaradılmayıb.'));
+  } else if (!activeDepartments.length) departmentPanel.append(element('p','Bu filialda şöbə yaradılmayıb.'));
   if (canManage) {
     departmentPanel.append(form('Yeni şöbə',[field('name','Şöbə adı')],async v=>{
       await add('departments',{...v,branch_id:branch}); await refresh();
     }));
     for (const d of activeDepartments) {
-      departmentPanel.append(form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
-        await rpc('change_department',{department:d.id,new_name:v.name}); await refresh();
-      },'Adı saxla'),button(d.name+' şöbəsini sil',async()=>{
-        if (!confirm(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
-        await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
-      },'secondary'));
+      const edit=element('details',null,'setup-disclosure');
+      edit.append(element('summary',d.name),
+        form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
+          await rpc('change_department',{department:d.id,new_name:v.name}); await refresh();
+        },'Adı saxla'),button('Şöbəni sil',async()=>{
+          if (!confirm(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
+          await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
+        },'secondary'));
+      departmentPanel.append(edit);
     }
   }
-  panels.push(departmentPanel);
-  if (owner) panels.push(form('Filialın adını dəyiş',[
+  section('Şöbələr',departmentPanel);
+  if (owner) section('Filiallar',form('Filialın adını dəyiş',[
     field('id','Filial','select',options(branches.filter(b=>ownerCompanies.some(c=>c.id===b.company_id)))),
     field('name','Yeni ad'),
   ],async v=>{await result(client.from('branches').update({name:v.name}).eq('id',v.id)); await refresh();}));
@@ -381,12 +417,14 @@ function setup(data) {
   }
   if (!branchMembers.length) staff.append(element('p','Bu filialda əməkdaş yoxdur.'));
   if (canManage) {
-    panels.push(form('Yeni əməkdaş hesabı',[
+    const newAccount=element('details',null,'setup-disclosure');
+    newAccount.append(element('summary','Yeni əməkdaş hesabı'),form('',[
       field('full_name','Ad və soyad'),field('email','E-poçt','email'),
       field('password','İlkin şifrə · ən az 12 simvol','password'),
       field('job_title','Vəzifə'),field('department_id','Şöbə','select',departmentOptions,false),
       prefill(field('access_role','Səlahiyyət','select',roles),'worker'),
     ],async v=>{ await provision({...v,branch_id:branch,company_id:company}); await refresh('Aktiv əməkdaş yaradıldı'); }));
+    staff.prepend(newAccount);
     const manageable = branchMembers.filter(m=>!data.own.includes(m.id) && roles.some(([role])=>role===m.access_role));
     const selected = byId(manageable,state.staffMember);
     if (manageable.length) {
@@ -422,13 +460,13 @@ function setup(data) {
         await result(client.from('reasons').update({active:!reason.active}).eq('id',reason.id)); await refresh();
       },'secondary'));
     }
-    panels.push(reasonList);
+    section('Hazır səbəblər',reasonList);
   }
-  panels.push(staff);
-  panels.push(
-    form('Hazır səbəb',[field('category','Kateqoriya','select',translated(categories)),field('label','Seçim mətni')],
-      async v=>{ await add('reasons',{...v,branch_id:branch}); await refresh(); }),
-    form('Növbə planı (Bakı vaxtı)',[
+  section('Əməkdaşlar',staff);
+  section('Hazır səbəblər',
+    form('Yeni səbəb',[field('category','Kateqoriya','select',translated(categories)),field('label','Seçim mətni')],
+      async v=>{ await add('reasons',{...v,branch_id:branch}); await refresh(); }));
+  section('Növbələr',form('Növbə planı (Bakı vaxtı)',[
       field('member_id','Əməkdaş','select',options(members.filter(m=>m.branch_id===branch&&m.active),labelMember)),
       field('planned_start','Başlanğıc','datetime-local'),field('planned_end','Son','datetime-local'),
       field('planned_break_start','Fasilənin başlanğıcı','datetime-local',[],false),
@@ -471,12 +509,12 @@ function setup(data) {
     else await add('workflow_templates',{...payload,branch_id:branch});
     state.draft=[]; await refresh('Şablon saxlandı');
   },'Şablonu saxla'));
-  panels.push(draft,form('İş zəncirini başlat (Bakı vaxtı)',[
+  section('İş şablonları',draft,form('İş zəncirini başlat (Bakı vaxtı)',[
     field('template','Şablon','select',options(templates)),field('start','Başlama vaxtı','datetime-local'),
   ],async v=>{ await rpc('launch_workflow',{template:v.template,start_at:azInput(v.start)}); await refresh('İş zənciri yaradıldı'); }));
-  if (templates.length) panels.push(form('Şablonu redaktəyə aç',[field('id','Şablon','select',options(templates))],
+  if (templates.length) section('İş şablonları',form('Şablonu redaktəyə aç',[field('id','Şablon','select',options(templates))],
     async v=>{ state.draft=structuredClone(byId(templates,v.id).spec); await render(); },'Addımları yüklə'));
-  return panels;
+  return view();
 }
 
 async function reports(data) {
@@ -603,7 +641,13 @@ async function render() {
   if (manage) nav.append(button('Quruluş',()=>go('setup'),'secondary'));
   if (manager) nav.append(button('Hesabatlar',()=>go('reports'),'secondary'));
   nav.append(button(kiosk?'Kilidlə':'Çıxış',logout,'secondary'));
-  const content=[element('h1',my[0]?'Salam, '+my[0].full_name:'VitrinOps idarəetməsi')];
+  const inSetup = manage&&(state.page==='setup'||!branch);
+  const heading = inSetup?'Quruluş':manager&&state.page==='reports'?'Hesabatlar':manager?'Bu gün':
+    my[0]?'Salam, '+my[0].full_name:'VitrinOps idarəetməsi';
+  const content=[element('h1',heading)];
+  if (my[0] && (manager || inSetup)) {
+    content.push(element('p',my[0].full_name+' · '+title[my[0].access_role],'account-context'));
+  }
   if (branches.length>1) {
     const branchPicker=field('branch','Filial','select',options(branches));
     const select=branchPicker.querySelector('select');
@@ -615,7 +659,7 @@ async function render() {
     content.push(branchPicker);
   } else if (branch) content.push(element('p',byId(branches,branch).name,'subheading'));
   const data={platform,companies,branches,members,own,branch,manager,reasons,departments,templates};
-  if (manage&&(state.page==='setup'||!branch)) content.push(...setup(data));
+  if (inSetup) content.push(...setup(data));
   else if (manager&&state.page==='reports') content.push(...await reports(data));
   else if (branch) content.push(...await today(data));
   else content.push(panel('Hesab filiala bağlanmayıb',element('p','Şirkət administratoruna müraciət edin.')));

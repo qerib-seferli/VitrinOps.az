@@ -46,3 +46,24 @@ table th,table td{overflow-wrap:anywhere}
   nav button{font-size:.875rem;white-space:normal;overflow-wrap:anywhere}
   .table-wrap table{min-width:420px}
 }
+
+/* Keep account setup separate from daily tasks and reports. */
+.login-screen{width:min(100%,29rem);margin:clamp(1rem,8vh,6rem) auto}
+.login-screen form{display:grid;grid-template-columns:minmax(0,1fr)}
+.login-screen h1{margin-bottom:1rem}
+.login-screen a{display:inline-flex;align-items:center;min-height:44px}
+.account-context{font-size:.9rem}
+.setup-layout{display:grid;grid-template-columns:clamp(10rem,18vw,14rem) minmax(0,1fr);gap:clamp(.65rem,2vw,1.5rem);align-items:start;margin-top:1rem}
+.setup-menu{display:grid;gap:.35rem;padding:.5rem;background:white;border:1px solid var(--line);border-radius:12px}
+.setup-menu button{text-align:left;white-space:normal}
+.setup-menu button[aria-current="true"]{background:var(--blue);color:#fff;border-color:var(--blue)}
+.setup-content{min-width:0}
+.section-title{font-size:1.35rem;margin:.2rem 0 .65rem}
+.setup-content .panel{margin:.55rem 0}
+.setup-disclosure{border:1px solid var(--line);border-radius:9px;padding:.45rem .65rem;margin:.6rem 0}
+.setup-disclosure summary{font-weight:700;cursor:pointer;min-height:44px;padding:.55rem .1rem}
+@media(max-width:760px){
+  .setup-layout{grid-template-columns:minmax(0,1fr)}
+  .setup-menu{grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
+  .setup-menu button{text-align:center}
+}
