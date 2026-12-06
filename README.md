@@ -46,3 +46,15 @@ Mövcud layihədə əvvəlcə Supabase SQL Editor vasitəsilə `supabase/managem
 - Şöbə, mal, sənəd və kassa üçün ayrıca təhvil siyahıları. Hazırkı buraxılış tapşırığa bağlı iki tərəfli təhvili dəstəkləyir.
 - Filiallararası müqayisə, qiymətləndirmə və etiraz, kommersiya abunəsi, platforma dəstək və audit paneli. Bonus dəyərləri və gecikmə hədləri təsdiqlənməlidir.
 - Real cihazlarda PWA və ortaq sessiya sınaqları, real iş gününün pilotu, ikinci şirkət quraşdırması və ehtiyat nüsxədən bərpa sınağı.
+
+## Meyvəçi pilot yeniləməsi
+
+1. Mövcud bazada `setup.sql` və `management-upgrade.sql` artıq işlədilibsə, yalnız `supabase/pilot-upgrade.sql` faylını SQL Editor-də bütöv işlədin. Son sətir `commit;` olmalıdır. Təzə bazada bu fayllar qeyd edilən ardıcıllıqla tətbiq edilir.
+2. Paketdəki faylları GitHub reposunda eyni qovluq yollarına əlavə edin. Yayımdan sonra səhifəni yeniləyin.
+3. **Quruluş → İş şablonları → Hazır iş ardıcıllığı** bölməsində «Göyərti · mal qəbulundan vitrinə» seçin. Rollara mövcud əməkdaşları təyin edin və qaralamanı saxlayın.
+4. **Quruluş → Növbələr** bölməsində əməkdaşların növbə və fasilələrini qaralamaya əlavə edin. Şablonu və onun başlama vaxtını seçib **Planı dərc et** düyməsinə basın.
+5. İşçi öz növbəsini başlayır. Mal qəbul edən malı anbardara, qaiməni sənəd məsuluna təhvil verir. Anbardar qəbul edib satıcıya ötürür. Satıcı işi tamamlayır. Müdir foto və ulduzla yoxlayır. Sahibkar **Hesabatlar → Tamamlanma** bölməsində filialı, şöbəni və əməkdaşı seçib hadisəni açır.
+
+Pilot yeniləməsində növbə planı və seçilmiş iş şablonu bir əməliyyatla dərc olunur. Eyni sorğunun təkrarı növbələri və işi çoxaltmır. Şöbə və əməkdaş hesabat filtrləri cari əməkdaş təyinatına əsaslanır. Müştəri rəyi filial səviyyəsində göstərilir. Təhvil nəticəsi mövcud iş hadisəsinə yazılır.
+
+**Qalan əhatə.** Kioskda avatar və biometrik təsdiq, ayrıca təhvil sənədləri, şirkət miqyasında vəzifə kataloqu və filiallararası müqayisə, avtomatik təkrarlanan növbələr, şikayət və etiraz axınları, bonus və abunə bu paketdə yoxdur. Çoxşirkətli canlı sınaq, cihaz inteqrasiyası və ehtiyat nüsxədən bərpa ayrıca yoxlanmalıdır.
