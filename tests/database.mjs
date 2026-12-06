@@ -17,7 +17,7 @@ const login = async uid => {
 await sql(`
 create role anon; create role authenticated; create role service_role bypassrls;
 create schema auth; create schema storage;
-create table auth.users(id uuid primary key,email text);
+create table auth.users(id uuid primary key,email text,raw_app_meta_data jsonb,encrypted_password text);
 create function auth.uid() returns uuid language sql as
   'select nullif(current_setting(''request.jwt.claim.sub'',true),'''')::uuid';
 grant usage on schema auth to authenticated,anon;
@@ -26,7 +26,7 @@ create table storage.objects(bucket_id text,name text);
 alter table storage.objects enable row level security;
 grant usage on schema storage to authenticated;
 grant insert,select on storage.objects to authenticated;
-insert into auth.users values ('${admin}','qerib.seferli@vitrinops.az'),('${owner}','owner@example.test'),
+insert into auth.users(id,email) values ('${admin}','qerib.seferli@vitrinops.az'),('${owner}','owner@example.test'),
  ('${worker}','worker@example.test'),('${outsider}','elsewhere@example.test'),('${receiver}','receiver@example.test');
 `);
 const setup = await readFile(new URL('../supabase/setup.sql', import.meta.url),'utf8');
@@ -82,5 +82,48 @@ const ticket=(await one('select issue_feedback_ticket($1) as id',[b])).id;
 await sql('reset role; set role anon');
 await one("select submit_feedback($1,'yes')",[ticket]);
 await assert.rejects(one("select submit_feedback($1,'no')",[ticket]),/vaxtı keçib/);
+await sql('reset role');
+const upgrade=await readFile(new URL('../supabase/management-upgrade.sql',import.meta.url),'utf8');
+await sql(upgrade);
+await sql(upgrade);
+const localAdmin='aaa00000-0000-4000-8000-000000000005';
+const manager='aaa00000-0000-4000-8000-000000000006';
+await one("insert into auth.users(id,email) values($1,'branch@example.test'),($2,'manager@example.test')",[localAdmin,manager]);
+const [localRecord,managerRecord]=(await db.query(
+  "insert into members(user_id,company_id,branch_id,full_name,access_role) values($1,$3,$4,'Filial admini','branch_admin'),($2,$3,$4,'Müdir','manager') returning id",
+  [localAdmin,manager,c,b])).rows;
+
+await login(owner);
+await assert.rejects(one("insert into branches(company_id,name) values($1,'  pILOT  ')",[c]),/eyni adda filial/);
+const dept=(await one("insert into departments(branch_id,name) values($1,'Meyvə') returning id",[b])).id;
+assert.equal((await one('select managed_auth_account($1) as id',[localRecord.id])).id,localAdmin);
+await login(manager);
+assert.equal((await one('select id from departments where id=$1',[dept])).id,dept);
+await assert.rejects(one("insert into departments(branch_id,name) values($1,'Qadağan')",[b]),/row-level security/);
+await assert.rejects(one("select change_department($1,'Qadağan')",[dept]),/icazəniz yoxdur/);
+await login(localAdmin);
+assert.equal((await one('select managed_auth_account($1) as id',[localRecord.id])).id,null);
+assert.equal((await one('select managed_auth_account($1) as id',[managerRecord.id])).id,manager);
+await one("select edit_member($1,'Yeni müdir','Rəhbər',$2,'manager')",[managerRecord.id,dept]);
+await assert.rejects(one('select change_department($1)',[dept]),/başqa şöbəyə/);
+await one("select edit_member($1,'Yeni müdir','Rəhbər',null,'manager')",[managerRecord.id]);
+await one('select change_department($1)',[dept]);
+await one('select set_member_active($1,false)',[managerRecord.id]);
+assert.equal((await one('select active from members where id=$1',[managerRecord.id])).active,false);
+await one('select set_member_active($1,true)',[managerRecord.id]);
+await sql('reset role');
+await one("update auth.users set raw_app_meta_data=jsonb_build_object('vo_password_reset','test'),encrypted_password='temp' where id=$1",[manager]);
+await login(manager);
+assert.equal((await one('select password_change_required() as ok')).ok,true);
+assert.equal((await one('select count(*) from branches')).count,0);
+await sql('reset role');
+await one("update auth.users set encrypted_password='changed' where id=$1",[manager]);
+await login(manager);
+assert.equal((await one('select password_change_required() as ok')).ok,false);
+assert.equal((await one('select count(*) from branches')).count,1);
+await login(localAdmin);
+await one('select archive_member($1)',[managerRecord.id]);
+await assert.rejects(one('select set_member_active($1,true)',[managerRecord.id]),/icazəniz yoxdur/);
+console.log('Passed: management migration twice, duplicate branch, read-only manager, scoped password reset, password gate, archival');
 console.log('Passed: idempotent setup, tenant isolation, shift, dependency, dual handoff, review, expired proof access, rating retention, feedback replay');
 await db.close();

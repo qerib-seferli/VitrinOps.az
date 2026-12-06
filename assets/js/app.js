@@ -1,4 +1,4 @@
-import { client, kiosk, rpc, read, add, result, provision, uploadProof } from './api.js?v=3';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof } from './api.js?v=4';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
@@ -105,6 +105,7 @@ async function logout() {
   stopLive();
   state.session = null;
   state.branch = '';
+  state.staffMember = '';
   state.draft = [];
   state.deadline = 0;
   login();
@@ -335,23 +336,96 @@ function setup(data) {
     field('company_id','Şirkət','select',options(ownerCompanies)),field('name','Filialın adı'),
   ],async v=>{ await add('branches',v); await refresh(); }));
   if (!branch || !manager) return panels;
-  const ownRole = members.find(m=>data.own.includes(m.id) && (m.branch_id===branch || (m.company_id===company && m.access_role==='owner')));
-  if (ownerCompanies.some(c=>c.id===company) || ownRole?.access_role==='branch_admin') {
+  const owner = ownerCompanies.some(c=>c.id===company);
+  const branchAdmin = members.some(m=>data.own.includes(m.id) && m.branch_id===branch && m.access_role==='branch_admin');
+  const canManage = owner || branchAdmin;
+  const activeDepartments = departments.filter(d=>!d.archived_at);
+  const departmentPanel = panel('Şöbələr');
+  const prefill = (control, value) => {
+    control.querySelector('input,select').value = value ?? '';
+    return control;
+  };
+  if (activeDepartments.length) {
+    departmentPanel.append(table(['Şöbə'],activeDepartments.map(d=>[d.name])));
+  } else departmentPanel.append(element('p','Bu filialda şöbə yaradılmayıb.'));
+  if (canManage) {
+    departmentPanel.append(form('Yeni şöbə',[field('name','Şöbə adı')],async v=>{
+      await add('departments',{...v,branch_id:branch}); await refresh();
+    }));
+    for (const d of activeDepartments) {
+      departmentPanel.append(form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
+        await rpc('change_department',{department:d.id,new_name:v.name}); await refresh();
+      },'Adı saxla'),button(d.name+' şöbəsini sil',async()=>{
+        if (!confirm(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
+        await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
+      },'secondary'));
+    }
+  }
+  panels.push(departmentPanel);
+  if (owner) panels.push(form('Filialın adını dəyiş',[
+    field('id','Filial','select',options(branches.filter(b=>ownerCompanies.some(c=>c.id===b.company_id)))),
+    field('name','Yeni ad'),
+  ],async v=>{await result(client.from('branches').update({name:v.name}).eq('id',v.id)); await refresh();}));
+  const branchMembers = members.filter(m=>m.branch_id===branch && !m.archived_at);
+  const roles = translated(title).filter(([key])=>[
+    ...(owner?['branch_admin']:[]),'manager','shift_lead','worker',
+  ].includes(key));
+  const departmentOptions = options(activeDepartments);
+  const staff = panel('Əməkdaşlar');
+  for (const active of [true,false]) {
+    const rows=branchMembers.filter(m=>m.active===active);
+    staff.append(element('h3',(active?'Aktiv':'Deaktiv')+' · '+rows.length));
+    if (rows.length) staff.append(table(['Ad və soyad','Səlahiyyət','Şöbə'],rows.map(m=>[
+      labelMember(m),title[m.access_role],byId(departments,m.department_id)?.name,
+    ])));
+  }
+  if (!branchMembers.length) staff.append(element('p','Bu filialda əməkdaş yoxdur.'));
+  if (canManage) {
     panels.push(form('Yeni əməkdaş hesabı',[
       field('full_name','Ad və soyad'),field('email','E-poçt','email'),
       field('password','İlkin şifrə · ən az 12 simvol','password'),
-      field('job_title','Vəzifə'),field('department_id','Şöbə','select',options(departments),false),
-      field('access_role','Səlahiyyət','select',translated(title).filter(([key])=>[
-        ...(ownerCompanies.some(c=>c.id===company)?['branch_admin']:[]),'manager','shift_lead','worker',
-      ].includes(key))),
-    ],async v=>{ await provision({...v,branch_id:branch,company_id:company}); await refresh('Əməkdaş yaradıldı'); }));
-    panels.push(form('Əməkdaşın giriş icazəsi',[
-      field('member','Əməkdaş','select',options(members.filter(m=>m.branch_id===branch),labelMember)),
-      field('enabled','Vəziyyət','select',[['false','Deaktiv'],['true','Aktiv']]),
-    ],async v=>{ await rpc('set_member_active',{member:v.member,enabled:v.enabled==='true'}); await refresh(); }));
+      field('job_title','Vəzifə'),field('department_id','Şöbə','select',departmentOptions,false),
+      prefill(field('access_role','Səlahiyyət','select',roles),'worker'),
+    ],async v=>{ await provision({...v,branch_id:branch,company_id:company}); await refresh('Aktiv əməkdaş yaradıldı'); }));
+    const manageable = branchMembers.filter(m=>!data.own.includes(m.id) && roles.some(([role])=>role===m.access_role));
+    const selected = byId(manageable,state.staffMember);
+    if (manageable.length) {
+      staff.append(form('',[prefill(field('id','İdarə ediləcək əməkdaş','select',options(manageable,labelMember)),selected?.id)],
+        async v=>{ state.staffMember=v.id; await render(); },'Aç'));
+    }
+    if (selected) {
+      const member = selected.id;
+      staff.append(form('Əməkdaşı redaktə et',[
+        prefill(field('display_name','Ad və soyad'),selected.full_name),
+        prefill(field('position_name','Vəzifə','text',[],false),selected.job_title),
+        prefill(field('department','Şöbə','select',departmentOptions,false),selected.department_id),
+        prefill(field('new_role','Səlahiyyət','select',roles),selected.access_role),
+      ],async v=>{ await rpc('edit_member',{...v,member,department:v.department||null}); await refresh(); }));
+      staff.append(form('Giriş e-poçtunu dəyiş',[field('email','Yeni e-poçt','email')],
+        async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt dəyişdirildi'); }));
+      staff.append(form('Müvəqqəti şifrə təyin et',[field('password','Müvəqqəti şifrə · ən az 12 simvol','password')],
+        async v=>{await provision({...v,operation:'reset_password',member}); await refresh('Müvəqqəti şifrə təyin edildi');}));
+      staff.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
+        await rpc('set_member_active',{member,enabled:!selected.active}); await refresh();
+      },'secondary'),button('Əməkdaşı siyahıdan sil',async()=>{
+        if (!confirm(selected.full_name+' siyahıdan silinsin? Əməliyyat tarixçəsi saxlanacaq.')) return;
+        await rpc('archive_member',{member}); state.staffMember=''; await refresh('Əməkdaş silindi');
+      },'secondary'));
+    }
   }
+  if (canManage && data.reasons.length) {
+    const reasonList=panel('Mövcud səbəblər');
+    for (const reason of data.reasons) {
+      reasonList.append(form('',[prefill(field('label',categories[reason.category]),reason.label)],
+        async v=>{ await result(client.from('reasons').update({label:v.label}).eq('id',reason.id)); await refresh(); },
+        'Dəyişikliyi saxla'),button(reason.label+' · '+(reason.active?'Deaktiv et':'Aktiv et'),async()=>{
+        await result(client.from('reasons').update({active:!reason.active}).eq('id',reason.id)); await refresh();
+      },'secondary'));
+    }
+    panels.push(reasonList);
+  }
+  panels.push(staff);
   panels.push(
-    form('Yeni şöbə',[field('name','Şöbə adı')],async v=>{ await add('departments',{...v,branch_id:branch}); await refresh(); }),
     form('Hazır səbəb',[field('category','Kateqoriya','select',translated(categories)),field('label','Seçim mətni')],
       async v=>{ await add('reasons',{...v,branch_id:branch}); await refresh(); }),
     form('Növbə planı (Bakı vaxtı)',[
@@ -487,6 +561,22 @@ async function render() {
   const generation=++state.generation;
   if (!state.session) { login(); return; }
   app.setAttribute('aria-busy','true');
+  const mustChange = await rpc('password_change_required');
+  if (generation!==state.generation) return;
+  if (mustChange) {
+    nav.replaceChildren(button(kiosk?'Kilidlə':'Çıxış',logout,'secondary'));
+    show(form('Şifrənizi yeniləyin',[
+      field('password','Yeni şifrə · ən az 12 simvol','password'),
+      field('confirm','Yeni şifrəni təkrarlayın','password'),
+    ],async values=>{
+      if (values.password!==values.confirm || values.password.length<12 ||
+          new TextEncoder().encode(values.password).length>72) throw new Error('Yeni şifrələri yoxlayın.');
+      await result(client.auth.updateUser({password:values.password}));
+      await logout();
+      notice.textContent='Şifrə yeniləndi. Yeni şifrə ilə daxil olun.';
+    },'Şifrəni yenilə'));
+    return;
+  }
   const [platform,companies,branches,members]=await Promise.all([
     rpc('is_platform_admin'),read('companies',q=>q.order('name')),read('branches',q=>q.order('name')),
     read('members',q=>q.order('full_name')),

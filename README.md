@@ -32,3 +32,17 @@ Ortaq cihaz rejimində işçi şirkət tərəfindən verilən şəxsi hesab məl
 ## Lokal yoxlama
 
 `npm ci` və `npm test` izolyasiya olunmuş PostgreSQL-də sxemi iki dəfə tətbiq edir və rol, növbə, asılılıq, ikitərəfli təhvil, foto, rəy ssenarilərini yoxlayır. Sınaq Auth və Storage sərhədlərini lokal cədvəllərlə modelləşdirir. Uzaq layihəyə yazmır.
+
+## Şöbə və əməkdaş idarəetmə yeniləməsi
+
+Mövcud layihədə əvvəlcə Supabase SQL Editor vasitəsilə `supabase/management-upgrade.sql` faylını işə salın. Təzə layihədə həmin faylı əsas `setup.sql`-dən sonra tətbiq edin. Sonra `provision-user` funksiyasını paketdəki fayldan yeniləyin və frontend fayllarını yayımlayın.
+
+Şirkət admini öz şirkətində filial adını dəyişir və bütün filialların aşağı rollarını idarə edir. Filial admini yalnız öz filialının aşağı rollarını idarə edir. Müdir və növbə administratoru şöbələrin siyahısına baxır. Arxivləşdirmə, təyin edilmiş açıq iş və növbə olduqda əvvəlcə onların həllini tələb edir. Müvəqqəti şifrə ilə daxil olan istifadəçiyə şəxsi məlumatlar açılmadan əvvəl şifrəni dəyişmək tələb olunur. Şifrə yeniləməsini canlı Auth-da ayrıca yoxlayın.
+
+### Yol xəritəsində qalan hissələr
+
+- Ortaq planşetdə cihaz qeydiyyatı, avatar və üz təsdiqi. Hazırkı giriş e-poçt və şifrədir. Biometrika üçün seçilmiş cihaz və provayderlə təsdiq və hüquqi hazırlıq tələb olunur.
+- Şirkət səviyyəsində rol əsasında təkrar istifadə edilən hazır iş şablonları, növbələrin avtomatik təkrarı, şöbə məsulunun ayrıca səlahiyyəti və vaxt toqquşması.
+- Şöbə, mal, sənəd və kassa üçün ayrıca təhvil siyahıları. Hazırkı buraxılış tapşırığa bağlı iki tərəfli təhvili dəstəkləyir.
+- Filiallararası müqayisə, qiymətləndirmə və etiraz, kommersiya abunəsi, platforma dəstək və audit paneli. Bonus dəyərləri və gecikmə hədləri təsdiqlənməlidir.
+- Real cihazlarda PWA və ortaq sessiya sınaqları, real iş gününün pilotu, ikinci şirkət quraşdırması və ehtiyat nüsxədən bərpa sınağı.
