@@ -16,6 +16,7 @@ const paths = {
   handoff: 'M3 7h17 M16 3l4 4-4 4 M21 17H4 M8 13l-4 4 4 4',
 };
 const labels = {
+  'Platforma və abunə':'branch','İcmal':'home','Heyət':'people','Keyfiyyət':'check',
   'Bu gün':'home','Quruluş':'settings','Hesabatlar':'report','Etirazlar':'alert','Çıxış':'logout',
   'Ortaq planşetlər':'tablet','Şirkətlər':'branch','Filiallar':'branch','Şöbələr':'branch',
   'Əməkdaşlar':'people','Növbələr':'calendar','Növbəm':'calendar','İş şablonları':'task',

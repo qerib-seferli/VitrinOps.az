@@ -165,3 +165,57 @@ button.danger,.status-danger {background:#fde8e7;color:#932c29;border-color:#e6a
 .metrics .status-warning {background:#fff0d2}
 .metrics button.metric-card {background:var(--mint);color:var(--navy);text-align:left}
 .metrics button.metric-card[aria-pressed=true] {border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+
+/* Workspace layouts */
+:root {--bg:#f3f8f6;--line:#dbe8e2;--mint:#e4f4ed;--gutter:clamp(14px,2.5vw,34px)}
+body {grid-template-columns:205px minmax(0,1fr)}
+header {min-height:62px;padding:.7rem 1.4rem;border-bottom:1px solid var(--line)}
+header img {width:138px}
+main {max-width:1510px;padding-top:clamp(14px,2.5vw,34px)}
+body[data-mode=staff] header nav {width:205px;padding:.9rem .6rem;gap:.22rem}
+nav button {font-weight:650}
+.workspace-heading {display:flex;justify-content:space-between;align-items:start;gap:.8rem;margin-bottom:1rem}
+.workspace-heading h1 {margin:0 0 .35rem;letter-spacing:-.045em}
+.workspace-heading p {margin-block:0}
+.workspace-heading>label {flex:0 1 220px}
+.workspace-columns {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(245px,1fr);gap:.8rem;align-items:start;margin:.8rem 0}
+.workspace-columns>.panel {margin:0}
+.workspace-columns .action-group {align-items:end}
+.workspace-row {display:flex;align-items:center;gap:.65rem;padding:.55rem 0;border-bottom:1px solid var(--line)}
+.workspace-row:last-child {border-bottom:0}
+.workspace-row>div {flex:1;min-width:0}
+.workspace-row small {display:block;color:var(--muted)}
+.workspace-avatar {width:35px;height:35px;display:grid;place-items:center;flex:none;border-radius:50%;background:var(--mint);color:var(--blue);font-weight:750;font-size:.85rem}
+.workspace-context {display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;background:var(--mint);padding:.8rem;border-radius:10px;margin-bottom:.7rem}
+.workspace-context h2 {margin:0}
+.workspace-context .state-tag {margin-left:auto;background:#fff}
+.workspace-dialog {width:min(92vw,560px);padding:1rem;max-height:90dvh;border:1px solid var(--line);border-radius:13px;color:var(--navy)}
+.workspace-dialog::backdrop {background:#10272266}
+.workspace-dialog form {display:grid;grid-template-columns:minmax(0,1fr)}
+.workspace-dialog form>button {width:100%}
+.dashboard-metrics,.report-metrics {margin:.8rem 0}
+.metrics button.metric-card {grid-template-columns:auto 1fr;column-gap:.6rem;align-items:center;text-align:left;min-height:75px}
+.metrics .metric-card .icon {grid-row:span 2;color:var(--blue);width:1.6rem;height:1.6rem}
+.metrics .metric-card strong {line-height:1.1}
+.metrics button.status-warning {background:#fff2d7;color:#784b09;border-color:#eed29d}
+.metrics button[aria-pressed=true],.action-group button[aria-pressed=true] {box-shadow:inset 0 0 0 1px var(--blue);border-color:var(--blue)}
+.report-metrics .metric-card {grid-template-columns:1fr!important}
+.direct-section {display:block;margin:0}
+.week-nav {margin:.65rem 0}
+.week-table td {min-width:105px;text-align:center}
+.week-table td:first-child {min-width:150px;text-align:left}
+.week-table th:not(:first-child) {text-align:center;white-space:nowrap}
+.week-table .calendar-add {min-height:36px}
+.task-context {display:flex;align-items:center;gap:.5rem}
+.task-context h2 {margin:0}
+.worker-card>.task-context {margin-bottom:.65rem}
+.worker-card>.clock {margin:.8rem 0;font-size:clamp(2.4rem,13vw,5.75rem)}
+body[data-mode=worker] main {max-width:650px}
+.kiosk-roster button .icon {display:block;width:32px;height:32px;padding:.35rem;border-radius:50%;background:white;margin-bottom:.35rem}
+.workflow-steps {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:.6rem;list-style:none;padding:0}
+.workflow-step {display:grid;align-content:start;justify-items:start;gap:.45rem;background:#f5f9f7;padding:.75rem;border:1px solid var(--line);border-radius:10px}
+.workflow-step small {color:var(--muted)}
+.active-tasks {scroll-margin-top:100px}
+@media(max-width:920px) {body[data-mode=staff] header nav {width:100%;flex-wrap:nowrap;overflow:auto;padding:.2rem 0}body[data-mode=staff] header nav button {flex:none}}
+@media(max-width:680px) {.workspace-columns {grid-template-columns:1fr}.workspace-heading {flex-wrap:wrap}.workspace-heading>label {flex:1 1 100%}.workspace-columns .panel {padding:.8rem}}
+@media(max-width:570px) {body[data-mode=worker] header nav {justify-content:flex-start}body[data-mode=worker] nav button {flex:1 0 max-content}}
