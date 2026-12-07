@@ -1,4 +1,5 @@
 const paths = {
+  volume:'M3 9h4l5-4v14l-5-4H3z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12', muted:'M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6', close:'M5 5l14 14 M19 5L5 19', back:'M20 12H4 M11 5l-7 7 7 7',
   home: 'M3 10l9-7 9 7v10H3z M9 20v-7h6v7',
   settings: 'M4 7h16 M4 12h16 M4 17h16 M8 5v4 M16 10v4 M10 15v4',
   report: 'M4 3v17h17 M8 16v-4 M13 16V8 M18 16V5',

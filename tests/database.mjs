@@ -283,4 +283,38 @@ await assert.rejects(one('select send_shift_handoff($1,null,null)',[shift]),/Lə
 await sql('reset role');
 await one('update shifts set departed_at=now() where id=$1',[shift]);
 console.log('Passed: shift handoff acceptance, departure guard and tablet idle settings');
+await sql('reset role');
+const corrections=await readFile(new URL('../supabase/pilot-corrections.sql',import.meta.url),'utf8');
+await sql(corrections);
+await sql(corrections);
+await login(owner);
+await assert.rejects(one("insert into branches(company_id,name) values($1,'İcazəsiz filial')",[c]),/permission denied/);
+await assert.rejects(one("select platform_structure('create_branch',$1,null,'Yasaq',true,1,'Mətn',current_date)",[c]),/Platforma admini/);
+const station=(await one('select issue_feedback_station($1) id',[b])).id;
+await sql('reset role; set role anon');
+await one("select submit_feedback($1,'yes')",[station]);
+await assert.rejects(one("select submit_feedback($1,'yes')",[station]),/gözləmək/);
+assert.ok(await one('select * from feedback_form($1)',[station]));
+await sql('reset role');
+await one("update feedback_tickets set last_response_at=now()-interval '6 seconds' where id=$1",[station]);
+await sql('set role anon');
+await one("select submit_feedback($1,'neutral')",[station]);
+await login(admin);
+const tenant=(await one("select platform_structure('create_company',null,null,'Yeni Müştəri',true,10.5,'Şirkət müqaviləsi',current_date) id")).id;
+const tenantBranch=(await one("select platform_structure('create_branch',$1,null,'Filial 01',true,5,'Filial müqaviləsi',current_date) id",[tenant])).id;
+assert.equal((await one('select count(*) from service_contracts where company_id=$1',[tenant])).count,2);
+await one("select platform_structure('edit_branch',$1,$2,'Filial 02',false)",[tenant,tenantBranch]);
+assert.equal((await one('select active from branches where id=$1',[tenantBranch])).active,false);
+await one("select platform_structure('archive_company',$1)",[tenant]);
+assert.ok((await one('select archived_at from branches where id=$1',[tenantBranch])).archived_at);
+await login(owner);
+const editedShift=(await one("insert into shifts(branch_id,member_id,planned_start,planned_end) values($1,$2,now()+interval '40 days',now()+interval '40 days 8 hours') returning *",[b,a]));
+const datePlus=(t,n)=>new Date(new Date(t).getTime()+n*60000).toISOString();
+await one('select edit_published_shift($1,$2,$3,null,null,false,$4,$5,null,null,false)',[
+  editedShift.id,datePlus(editedShift.planned_start,30),datePlus(editedShift.planned_end,30),editedShift.planned_start,editedShift.planned_end,
+]);
+await assert.rejects(one('select edit_published_shift($1,$2,$3,null,null,false,$2,$3,null,null,false)',[
+  editedShift.id,editedShift.planned_start,editedShift.planned_end,
+]),/dəyişdirilib/);
+console.log('Passed: platform-only branch changes, contracts, archive, published shift edits and reusable feedback cooldown');
 await db.close();

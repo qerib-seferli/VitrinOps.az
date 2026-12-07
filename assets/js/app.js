@@ -1,12 +1,14 @@
 import { addIcon, icon } from './ui.js';
 import { presets } from './work-presets.js';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, signInKiosk } from './api.js?v=10';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, signInKiosk } from './api.js?v=13';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
 const notice = document.querySelector('#notice');
+const accountBar=document.querySelector('#account-bar');
+const avatarURLs=new Map();
 const args = new URLSearchParams(location.search);
-const state = { schedule: [], publishId: null, preset: '', setupSection: '', session: null, page: 'today', branch: '', draft: [], deadline: 0, generation: 0 };
+const state = { publishId: null, preset: '', setupSection: '', session: null, page: 'today', branch: '', draft: [], deadline: 0, generation: 0 };
 const title = {
   waiting: 'Gözləyir', doing: 'İcradadır', blocked: 'Maneə var', handoff: 'Təhvil gözlənilir',
   review: 'Yoxlanılır', done: 'Tamamlanıb', owner: 'Şirkət admini', branch_admin: 'Filial admini',
@@ -42,6 +44,7 @@ function element(tag, value, className) {
 }
 function button(value, action, style = '') {
   const el = element('button', value, style);
+  if (value==='Geri') el.prepend(icon('back'));
   el.type = 'button';
   el.onclick = () => run(el, action);
   return addIcon(el, value);
@@ -49,11 +52,16 @@ function button(value, action, style = '') {
 async function run(control, action) {
   control.disabled = true;
   notice.textContent = '';
+  const localNotice=control.closest('dialog')?.querySelector('.dialog-message');
+  if (localNotice) localNotice.textContent='';
   try {
     if (!navigator.onLine) throw new Error('Bağlantı yoxdur. Bağlantı bərpa olunanda yenidən cəhd edin.');
     await action();
   }
-  catch (error) { notice.textContent = error.message; }
+  catch (error) {
+    (localNotice||notice).textContent=error.message;
+    if (localNotice) control.closest('dialog').scrollTop=0;
+  }
   finally { control.disabled = false; }
 }
 function field(name, caption, kind = 'text', values = [], required = true) {
@@ -85,11 +93,20 @@ function form(heading, controls, handler, submitLabel = 'Saxla') {
   const submit = element('button', submitLabel);
   submit.type = 'submit';
   f.append(...controls, submit);
+  f.noValidate=true;
   f.onsubmit = event => {
     event.preventDefault();
     if (submit.disabled) return;
     const inputs = Object.fromEntries(new FormData(f));
-    run(submit, () => handler(inputs));
+    run(submit, () => {
+      const invalid=[...f.elements].find(control=>control.willValidate&&!control.validity.valid);
+      if (invalid) {
+        invalid.focus();
+        const label=invalid.labels?.[0]?.firstChild?.textContent||'Xana';
+        throw new Error('Xananı yoxlayın · '+label.trim());
+      }
+      return handler(inputs);
+    });
   };
   return heading ? panel(heading, f) : f;
 }
@@ -155,7 +172,7 @@ function kioskPicker(screen,pair) {
           await go('today');
         },'Daxil ol'),button('Başqa əməkdaş seç',async()=>login(),'secondary'));
       },'secondary');
-      item.prepend(icon('people'));
+      item.prepend(avatar(null,worker.full_name));
       choices.append(item);
     }
     host.replaceChildren(element('h2','Adınızı seçin.'),
@@ -164,16 +181,15 @@ function kioskPicker(screen,pair) {
     if (generation!==state.generation||!screen.isConnected) return;
     host.replaceChildren(element('p',error.message),button('Yenidən yoxla',async()=>login(),'secondary'));
   });
-  screen.append(button('Cihaz bağlantısını sil',async()=>{
-    if (!confirm('Bu brauzerdə cihazın bağlantısı silinsin?')) return;
-    localStorage.removeItem(deviceStorage);login();
-  },'secondary'));
+
 }
 
 function login() {
+  accountBar.replaceChildren();
   document.body.dataset.mode='login';
+  document.body.classList.toggle('kiosk-login',kiosk);
   nav.replaceChildren();
-  const heading = kiosk ? 'Ortaq cihazda giriş' : 'Hesabınıza daxil olun';
+  const heading = kiosk ? 'Ortaq cihazda giriş' : 'Şəxsi hesaba daxil olun';
   const entry = form(heading, [
     field('email','E-poçt','email'), field('password','Şifrə','password'),
   ], async values => {
@@ -195,17 +211,23 @@ function login() {
   other.href = kiosk ? './' : './?kiosk=1';
   const screen=element('div',null,'login-screen');
   const pair=kiosk?pairedDevice():null;
-  screen.append(element('h1',kiosk?'Ortaq cihaz':'VitrinOps'));
+  screen.append(element('h1',kiosk?'Ortaq planşet':'VitrinOps giriş'),
+    element('p',kiosk?'Davam etmək üçün əməkdaş seçin.':'Növbələrinizə və tapşırıqlarınıza daxil olun.'));
   if (pair) kioskPicker(screen,pair);
   else if (!kiosk) screen.append(entry);
   else screen.append(panel('Planşet qoşulmayıb',element('p','Filial admininin yaratdığı qoşulma keçidini bu cihazda açın.')));
-  screen.append(other);
+  if (!kiosk) screen.append(other);
   show(screen);
 }
 async function logout() {
   state.generation++;
   stopLive();
   state.session = null;
+  accountBar.replaceChildren();
+  avatarURLs.clear();
+  sound=false;
+  window.speechSynthesis?.cancel();
+  warned.clear();
   state.branch = '';
   state.staffMember = '';
   state.platformCompany = '';
@@ -214,20 +236,26 @@ async function logout() {
   state.draft = [];
   state.draftName = '';
   state.draftTemplate = '';
-  state.schedule = [];
   state.publishId = null;
   state.preset = '';
   state.deadline = 0;
   show(panel('Sessiya bağlanır…'));
-  try { await result(client.auth.signOut({ scope:'local' })); }
-  finally { login(); }
+  if (kiosk) {
+    const leaving=client.auth.signOut({scope:'local'}).catch(console.error);
+    login();
+    await leaving;
+  } else {
+    try { await result(client.auth.signOut({ scope:'local' })); }
+    finally { login(); }
+  }
 }
 if (kiosk) {
   for (const event of ['pointerdown','keydown']) document.addEventListener(event, () => {
     if (state.session && Date.now() < state.deadline) state.deadline = Date.now() + idleMs;
   });
   addEventListener('pagehide', () => { state.session = null; state.generation++; });
-  addEventListener('pageshow', event => { if (event.persisted) logout().catch(console.error); });
+  addEventListener('pageshow', event => { if (event.persisted) logout().catch(console.error); else tick(); });
+  document.addEventListener('visibilitychange',()=>{if (!document.hidden) tick();});
 }
 let liveChannel;
 let liveKey = '';
@@ -275,13 +303,96 @@ setInterval(()=>{
 const warned = new Set();
 let sound = false;
 let audio;
+function kioskDeadline() {
+  const expires=Number(state.session?.expires_at)*1000;
+  return Number.isFinite(expires)&&expires>0?Math.min(state.deadline,expires):state.deadline;
+}
+function playTone() {
+  if (!audio || audio.state!=='running') return;
+  const oscillator=audio.createOscillator(), gain=audio.createGain();
+  gain.gain.value=.12;
+  oscillator.frequency.value=660;
+  oscillator.connect(gain).connect(audio.destination);
+  oscillator.start();
+  oscillator.stop(audio.currentTime+.24);
+}
+function iconButton(label,shape,action,style='') {
+  const control=button('',action,'secondary icon-button '+style);
+  control.setAttribute('aria-label',label);
+  control.title=label;
+  control.append(icon(shape));
+  return control;
+}
+function avatar(member,name=member?.full_name||'') {
+  const box=element('span',name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join(''),'workspace-avatar');
+  box.setAttribute('aria-hidden','true');
+  const path=member?.avatar_path;
+  if (!path) return box;
+  let cached=avatarURLs.get(path);
+  if (!cached || cached.until<Date.now()) {
+    const promise=result(client.storage.from('vo-avatars').createSignedUrl(path,3600));
+    cached={until:Date.now()+3500000,promise};
+    avatarURLs.set(path,cached);
+  }
+  cached.promise.then(({signedUrl})=>{
+    const img=element('img');
+    img.alt='';
+    img.onload=()=>box.replaceChildren(img);
+    img.src=signedUrl;
+  }).catch(()=>{if (avatarURLs.get(path)===cached) avatarURLs.delete(path);});
+  return box;
+}
+function memberName(member) {
+  const label=element('span',null,'member-name');
+  if (member) label.append(avatar(member),element('span',member.full_name));
+  else label.textContent='—';
+  return label;
+}
+function showAccount(me,platform) {
+  const profile=me&&!kiosk?button('',()=>{
+    const previous=me.avatar_path;
+    openDialog('Profil şəkli',form('',[field('photo','Şəkil seç','file')],async ({photo})=>{
+      const path=await uploadAvatar(photo,state.session.user.id);
+      if (previous && previous!==path) {
+        await client.storage.from('vo-avatars').remove([previous]).catch(console.error);
+        avatarURLs.delete(previous);
+      }
+      await refresh('Profil şəkli saxlandı');
+    }));
+  },'secondary account-chip'):element('div',null,'account-chip');
+  if (me) profile.append(memberName(me),element('small',title[me.access_role]));
+  else profile.append(element('span',platform?'Sistem administratoru':state.session.user.email||'Hesab'));
+  if (me&&!kiosk) profile.title='Profil şəklini dəyiş';
+  const speaker=iconButton('Səsi aç','muted',async()=>{
+    if (!sound) {
+      const Context=window.AudioContext||window.webkitAudioContext;
+      if (!Context) throw new Error('Bu brauzerdə səs dəstəklənmir.');
+      audio ||= new Context();
+      await audio.resume();
+      sound=true;
+      playTone();
+    } else {
+      sound=false;
+      window.speechSynthesis?.cancel();
+    }
+    speaker.replaceChildren(icon(sound?'volume':'muted'));
+    speaker.title=sound?'Səsi bağla':'Səsi aç';
+    speaker.setAttribute('aria-label',speaker.title);
+    speaker.setAttribute('aria-pressed',String(sound));
+  });
+  speaker.replaceChildren(icon(sound?'volume':'muted'));
+  speaker.title=sound?'Səsi bağla':'Səsi aç';
+  speaker.setAttribute('aria-label',speaker.title);
+  speaker.setAttribute('aria-pressed',String(sound));
+  accountBar.replaceChildren(profile,speaker,iconButton(kiosk?'Kilidlə':'Çıxış',kiosk?'lock':'logout',logout));
+}
 function tick() {
-  if (kiosk && state.session && Date.now() >= Math.min(state.deadline, state.session.expires_at * 1000)) {
+  if (kiosk && state.session && Date.now() >= kioskDeadline()) {
     logout().then(()=>{ notice.textContent='Sessiya bağlandı. Növbəniz davam edir.'; }).catch(console.error);
     return;
   }
   if (kiosk && state.session) {
-    const seconds=Math.max(0,Math.ceil((Math.min(state.deadline,state.session.expires_at*1000)-Date.now())/1000));
+    const seconds=Math.max(0,Math.ceil((kioskDeadline()-Date.now())/1000));
     kioskCountdown.textContent='Sessiya · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
   }
   document.querySelectorAll('[data-clock]').forEach(el => {
@@ -299,12 +410,7 @@ function tick() {
         window.speechSynthesis.speak(utterance);
         return;
       }
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
-      gain.gain.value = 0.08;
-      oscillator.connect(gain).connect(audio.destination);
-      oscillator.start();
-      oscillator.stop(audio.currentTime + 0.24);
+      playTone();
     }
   });
 }
@@ -393,7 +499,7 @@ function taskCard(task, data) {
   const status=element('span',title[task.state],'state-tag'+(task.state==='blocked'?' status-danger':''));
   const header=element('div',null,manager?'task-context':'task-context workspace-context');
   header.append(icon('task'),element('h2',task.title),status);
-  const p=panel('',header,element('p',task.criterion),element('p',byId(members,task.member_id)?.full_name||'İcraçı'));
+  const p=panel('',header,element('p',task.criterion),memberName(byId(members,task.member_id)));
 
   if (!manager) p.classList.add('worker-card');
   if (task.state === 'doing' && task.due_at) p.append(clock(task.due_at, ownTask ? task.id : '',
@@ -480,14 +586,6 @@ async function today(data) {
   const todayShifts = shifts.filter(s=>new Date(s.planned_start).getTime()<dayStart+86400000 && new Date(s.planned_end).getTime()>dayStart);
   const mine = shifts.filter(s=>own.includes(s.member_id) && (
     (s.arrived_at && !s.departed_at) || todayShifts.includes(s)));
-  const soundButton = button(sound?'Səsi bağla':'Səsi aç', async () => {
-    sound=!sound;
-    if (sound) {
-      audio ||= new AudioContext();
-      await audio.resume();
-    }
-    soundButton.textContent=sound?'Səsi bağla':'Səsi aç';
-  },'secondary');
   if (manager && state.page==='chain') return chainView(data,tasks,requests,availability);
   if (manager && state.page==='handoffs') return handoffView(data,tasks,requests,availability);
   if (manager && state.page==='quality') {
@@ -508,7 +606,7 @@ async function today(data) {
           ()=>rpc('accept_shift_handoff',{shift:h.shift_id}).then(()=>refresh('Təhvil təsdiqləndi')),'Qəbul et')));
   }
   if (!manager && state.page==='shifts') return shiftsUI.length||handoffCards.length?[...handoffCards,...shiftsUI]:[panel('Bu gün üçün növbə planı yoxdur')];
-  const list = [soundButton];
+  const list = [];
   if (manager) {
     const metrics=element('div',null,'metrics dashboard-metrics');
     const arrivals=panel('Gələnlər');
@@ -524,7 +622,7 @@ async function today(data) {
       attendance.replaceChildren(...(rows.length?rows.map(s=>{
         const employee=byId(members,s.member_id);
         return personRow(employee?.full_name||'Əməkdaş',employee?.job_title||date(s.planned_start),
-          element('span',s.arrived_at?timeOf(s.arrived_at):status(s),'state-tag'));
+          element('span',s.arrived_at?timeOf(s.arrived_at):status(s),'state-tag'),true,employee);
       }):[element('p','Bu görünüşdə növbə qeydi yoxdur.')]));
     };
     roster();
@@ -586,7 +684,7 @@ async function chainView(data,tasks,requests,availability) {
     const progress=element('ol',null,'workflow-steps');
     steps.forEach(t=>{
       const step=element('li',null,'workflow-step');
-      step.append(element('strong',t.title),element('small',byId(data.members,t.member_id)?.full_name||''),
+      step.append(element('strong',t.title),memberName(byId(data.members,t.member_id)),
         element('span',title[t.state],'state-tag'+(t.state==='blocked'?' status-danger':t.state==='handoff'?' status-warning':'')));
       progress.append(step);
     });
@@ -598,7 +696,7 @@ async function chainView(data,tasks,requests,availability) {
 async function handoffView(data,tasks,requests,availability) {
   const records=await read('shift_handoffs',q=>q.eq('branch_id',data.branch).order('sent_at',{ascending:false}).limit(50));
   const shifts=panel('Növbə təhvilləri',records.length?table(['Verən','Alan','Göndərildi','Qəbul','Qeyd'],
-    records.map(h=>[byId(data.members,h.sender_id)?.full_name,byId(data.members,h.recipient_id)?.full_name,
+    records.map(h=>[memberName(byId(data.members,h.sender_id)),memberName(byId(data.members,h.recipient_id)),
       date(h.sent_at),h.accepted_at?date(h.accepted_at):'Gözlənilir',h.note])):element('p','Növbə təhvili yoxdur.'));
   const pending=tasks.filter(t=>t.state==='handoff'||t.state==='review');
   return [shifts,panel('Təhvil və keyfiyyət yoxlaması',...(pending.length?
@@ -624,7 +722,10 @@ function employeeWizard(profileFields, roleFields, submit) {
   const back=button('Geri',async()=>move(current-1),'secondary');
   const next=button('Davam et',async()=>{
     for (const control of panes[current].querySelectorAll('input,select')) {
-      if (!control.reportValidity()) return;
+      if (!control.checkValidity()) {
+        control.focus();
+        throw new Error('Xananı yoxlayın · '+control.labels?.[0]?.firstChild?.textContent.trim());
+      }
     }
     move(current+1);
   });
@@ -665,11 +766,17 @@ function weeklyPlan(data,openShift) {
     tabs.append(button(caption,()=>{mode=key;return load();},'secondary'));
   }
   const dayFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Baku',dateStyle:'short'});
-  const shortDate=new Intl.DateTimeFormat('az-AZ',{timeZone:'Asia/Baku',weekday:'short',day:'numeric',month:'short'});
+  const shortDate={format(value) {
+    const baku=new Date(+value+4*3600000);
+    const days=['Baz','B.e.','Ç.a.','Çər','C.a.','Cüm','Şən'];
+    const months=['yan','fev','mar','apr','may','iyn','iyl','avq','sen','okt','noy','dek'];
+    return days[baku.getUTCDay()]+' · '+baku.getUTCDate()+' '+months[baku.getUTCMonth()];
+  }};
   const clockFormat=new Intl.DateTimeFormat('az-AZ',{timeZone:'Asia/Baku',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   const dayMs=86400000;
   const now=new Date(dayFormat.format(new Date())+'T00:00:00+04:00');
-  const monday=+now-now.getUTCDay()*dayMs;
+  const bakuWeekday=new Date(+now+4*3600000).getUTCDay();
+  const monday=+now-((bakuWeekday+6)%7)*dayMs;
   let offset=state.scheduleWeek||0;
   let mode='plan';
   let request=0;
@@ -688,31 +795,29 @@ function weeklyPlan(data,openShift) {
       if (mode!=='plan') {
         const filtered=shifts.filter(s=>mode==='leave'?s.on_leave:!s.on_leave);
         rows.replaceChildren(filtered.length?table(['Əməkdaş','Plan','Giriş','Çıxış'],filtered.map(s=>[
-          byId(data.members,s.member_id)?.full_name,date(s.planned_start),date(s.arrived_at),date(s.departed_at),
+          memberName(byId(data.members,s.member_id)),date(s.planned_start),date(s.arrived_at),date(s.departed_at),
         ])):element('p','Bu həftə üçün qeyd yoxdur.'));
         return;
       }
       const people=data.members.filter(m=>m.branch_id===data.branch&&
         (m.active&&!m.archived_at||shifts.some(s=>s.member_id===m.id))).map(m=>m.id);
       const schedule=table(['Əməkdaş',...days.map(day=>shortDate.format(day))],people.map(id=>[
-        byId(data.members,id)?.full_name,...days.map(day=>{
+        memberName(byId(data.members,id)),...days.map(day=>{
           const matches=shifts.filter(row=>row.member_id===id&&Date.parse(row.planned_start)<+day+dayMs&&Date.parse(row.planned_end)>+day);
           const cell=element('div');
           for (const row of matches) {
             const state=row.on_leave?'İcazə':row.departed_at?'Bitib':row.arrived_at?
               'Giriş '+clockFormat.format(new Date(row.arrived_at)):'';
             const text=clockFormat.format(new Date(row.planned_start))+'–'+clockFormat.format(new Date(row.planned_end));
-            cell.append(element('div',text+(state?' · '+state:''),'state-tag'));
+            const caption=text+(state?' · '+state:'');
+            cell.append(row.arrived_at?element('div',caption,'state-tag'):
+              button(caption,()=>openShift(id,dayFormat.format(day),row),'secondary shift-edit'));
           }
           const dateKey=dayFormat.format(day);
           if (!matches.length && byId(data.members,id)?.active) {
-            const draft=state.schedule.find(s=>s.member===id&&dayFormat.format(new Date(s.start))===dateKey);
-            if (draft) cell.append(element('span',timeOf(draft.start)+'–'+timeOf(draft.end)+' · Qaralama','state-tag'));
-            else {
-              const addShift=button('+',()=>openShift(id,dateKey),'secondary calendar-add');
-              addShift.setAttribute('aria-label',(byId(data.members,id)?.full_name||'Əməkdaş')+' · '+dateKey+' · Növbə əlavə et');
-              cell.append(addShift);
-            }
+            const addShift=button('+',()=>openShift(id,dateKey),'secondary calendar-add');
+            addShift.setAttribute('aria-label',(byId(data.members,id)?.full_name||'Əməkdaş')+' · '+dateKey+' · Növbə əlavə et');
+            cell.append(addShift);
           }
           return cell;
         }),
@@ -734,11 +839,11 @@ const timeOf=value=>new Intl.DateTimeFormat('az-AZ',{
   timeZone:'Asia/Baku',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 }).format(new Date(value));
 
-function personRow(name,description,status,avatar=true) {
+function personRow(name,description,status,showAvatar=true,member=null) {
   const line=element('div',null,'workspace-row');
   const label=element('div');
   label.append(element('strong',name),element('small',description));
-  if (avatar) line.append(element('span',name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join(''),'workspace-avatar'));
+  if (showAvatar) line.append(avatar(member,name));
   line.append(label,status);
   return line;
 }
@@ -757,13 +862,106 @@ function openDialog(caption,content) {
   const heading=element('h2',caption);
   heading.id='dialog-heading';
   dialog.setAttribute('aria-labelledby',heading.id);
-  dialog.append(heading,content,button('Bağla',()=>dialog.close(),'secondary'));
+  const bar=actions(heading,iconButton('Bağla','close',()=>dialog.close(),'dialog-close'));
+  bar.classList.add('dialog-header');
+  const message=element('p',null,'dialog-message');
+  message.setAttribute('role','alert');
+  dialog.append(bar,message,content);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   app.append(dialog);
   dialog.showModal();
+  return dialog;
+}
+function statusBadge(active) {
+  return element('span',active?'Aktiv':'Passiv','state-tag '+(active?'badge-active':'badge-inactive'));
+}
+function personButton(member,action) {
+  const control=button('',action,'link');
+  control.append(avatar(member),element('span',labelMember(member)));
+  control.classList.add('member-name');
+  return control;
+}
+function askConfirmation(message) {
+  return new Promise(resolve=>{
+    const cancel=button('Ləğv et',()=>dialog.close(),'secondary');
+    const accept=button('Təsdiqlə',()=>{
+      resolve(true);
+      dialog.close();
+    },'danger');
+    const box=element('div');
+    box.append(element('p',message),actions(cancel,accept));
+    const dialog=openDialog('Təsdiq tələb olunur',box);
+    dialog.addEventListener('close',()=>resolve(false),{once:true});
+  });
+}
+const todayInBaku=()=>new Date(Date.now()+4*3600000).toISOString().slice(0,10);
+const money=value=>Number(value).toFixed(2).replace('.',',')+' AZN';
+function prefillInput(control,value) {
+  control.querySelector('input,select,textarea').value=value??'';
+  return control;
+}
+function contractFields(existing,scopeName) {
+  const amount=prefillInput(field('amount','Aylıq xidmət haqqı (AZN)','number'),existing?.monthly_azn);
+  amount.querySelector('input').step='.01';
+  amount.querySelector('input').min='0';
+  const terms=element('label','Müqavilə mətni');
+  const content=element('textarea');
+  content.name='terms';
+  content.required=true;
+  content.maxLength=8000;
+  content.rows=6;
+  content.value=existing?.terms||('VitrinOps xidmət müqaviləsi · '+scopeName+
+    '\nXidmət: VitrinOps platformasına giriş və əməliyyatların idarə edilməsi.'+
+    '\nTərəflər, müddət, ödəniş qaydası, dəstək və xitam şərtləri: tərəflərin razılaşmasına əsasən doldurulur.');
+  terms.append(content);
+  return [amount,prefillInput(field('starts','Başlama tarixi','date'),existing?.starts_on||todayInBaku()),terms];
+}
+function editContract(company,branch,existing) {
+  const name=branch?.name||company.name;
+  const pdf=field('pdf','Müqavilə PDF-i · maksimum 10 MB','file',[],false);
+  pdf.querySelector('input').accept='application/pdf,.pdf';
+  const paid=prefillInput(field('paid','Qeyd edilmiş ödəniş (AZN)','number'),existing?.paid_azn??0);
+  paid.querySelector('input').step='.01';
+  paid.querySelector('input').min='0';
+  const editor=form('',[...contractFields(existing,name),paid,pdf],async v=>{
+    let document=null;
+    if (v.pdf.size) {
+      if (v.pdf.size>10485760 || await v.pdf.slice(0,5).text()!=='%PDF-') throw new Error('10 MB-dan kiçik PDF sənədi seçin.');
+      document=state.session.user.id+'/'+crypto.randomUUID()+'.pdf';
+      await result(client.storage.from('vo-contracts').upload(document,v.pdf,{contentType:'application/pdf'}));
+    }
+    await rpc('save_service_contract',{company:company.id,branch:branch?.id??null,amount:Number(v.amount),
+      terms_text:v.terms,starts:v.starts,paid:Number(v.paid),document});
+    await refresh('Müqavilə saxlandı');
+  });
+  const body=element('div');
+  if (existing?.pdf_path) {
+    body.append(button('PDF-i aç',async()=>{
+      const {signedUrl}=await result(client.storage.from('vo-contracts').createSignedUrl(existing.pdf_path,120));
+      const link=element('a','Müqavilə PDF-ini aç');
+      link.href=signedUrl;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      body.prepend(link);
+      link.focus();
+    },'secondary'));
+  }
+  body.append(editor);
+  openDialog('Müqavilə · '+name,body);
+}
+function createStructure(company=null) {
+  const heading=company?'Yeni filial':'Yeni şirkət';
+  openDialog(heading,form('',[field('name',company?'Filialın adı':'Şirkətin adı'),
+    ...contractFields(null,company?'Filial':'Şirkət')],async v=>{
+    const id=await rpc('platform_structure',{operation:company?'create_branch':'create_company',company:company?.id??null,
+      label:v.name,amount:Number(v.amount),terms_text:v.terms,starts:v.starts});
+    state.platformCompany=company?.id??id;
+    await refresh(company?'Filial yaradıldı':'Şirkət yaradıldı');
+  },'Yarat və müqaviləni saxla'));
 }
 function platformView(data) {
-  const {companies,subscriptions}=data;
+  const {subscriptions}=data;
+  const companies=data.companies.filter(c=>!c.archived_at);
   const list=panel('Şirkətlər');
   const detail=panel('Şirkətin məlumatları');
   const search=field('query','Şirkət axtar','search',[],false);
@@ -777,9 +975,32 @@ function platformView(data) {
     }
     state.platformCompany=current.id;
     const sub=subscriptions.find(x=>x.company_id===current.id);
+    const getContract=branch=>data.contracts.find(c=>c.company_id===current.id&&(c.branch_id??null)===branch);
+    const contract=getContract(null);
+    const branchRows=data.branches.filter(b=>b.company_id===current.id&&!b.archived_at);
+    const archive=async branch=>{
+      const entity=branch||current;
+      if (!await askConfirmation(entity.name+' arxivlənsin? Tarixçə saxlanacaq.')) return;
+      await rpc('platform_structure',{operation:branch?'archive_branch':'archive_company',company:current.id,branch:branch?.id??null});
+      await refresh(branch?'Filial arxivləndi':'Şirkət arxivləndi');
+    };
+    const branchList=panel('Filiallar');
+    branchList.append(button('+ Yeni filial',()=>createStructure(current)));
+    for (const branch of branchRows) {
+      const agreement=getContract(branch.id);
+      branchList.append(personRow(branch.name,agreement?money(agreement.monthly_azn)+' / ay':'Müqavilə qeydi yoxdur',
+        statusBadge(branch.active),false),actions(button('Redaktə et',()=>openDialog('Filialı redaktə et',form('',[
+          prefillInput(field('name','Filialın adı'),branch.name),
+          prefillInput(field('active','Vəziyyət','select',[[true,'Aktiv'],[false,'Passiv']]),String(branch.active)),
+        ],async v=>{
+          await rpc('platform_structure',{operation:'edit_branch',company:current.id,branch:branch.id,label:v.name,enabled:v.active==='true'});
+          await refresh('Filial yeniləndi');
+        })),'secondary'),button('Müqavilə',()=>editContract(current,branch,agreement),'secondary'),
+        button('Sil',()=>archive(branch),'danger')));
+    }
     const summary=element('div',null,'workspace-context');
     summary.append(icon('branch'),element('strong',current.name),
-      element('span',current.active?'Aktiv':'Deaktiv','state-tag'));
+      statusBadge(current.active));
     const openPlan=()=>openDialog('Abunə planı',form('',[
       field('plan_name','Paketin adı'),field('status','Vəziyyət','select',translated(labels)),
       field('period_end','Müddətin sonu','date',[],false),
@@ -797,7 +1018,9 @@ function platformView(data) {
     detail.replaceChildren(summary,element('h2','Abunə vəziyyəti'),
       element('p',sub?sub.plan_name+' · '+labels[sub.status]:'Abunə qeydi yoxdur'),
       element('p',sub?.period_end?'Müddətin sonu · '+sub.period_end:''),
+      element('p',contract?money(contract.monthly_azn)+' / ay · ödəniş '+money(contract.paid_azn):'Müqavilə qeydi yoxdur'),
       actions(button('Planı dəyiş',openPlan),button('İlk admini yarat',openAdmin,'secondary'),
+        button('Müqavilə',()=>editContract(current,null,contract),'secondary'),button('Şirkəti sil',()=>archive(),'danger'),
         button(current.active?'Deaktiv et':'Aktiv et',()=>{
           openDialog('Şirkətin vəziyyəti',form('',[
             field('confirmed',current.name+' üçün vəziyyət dəyişikliyini təsdiqləyirəm','checkbox'),
@@ -805,21 +1028,19 @@ function platformView(data) {
             await result(client.from('companies').update({active:!current.active}).eq('id',current.id));
             await refresh();
           }));
-        },'secondary')));
+        },'secondary')),branchList);
   };
   const showCompanies=()=>{
     const needle=search.querySelector('input').value.trim().toLocaleLowerCase('az');
-    const visible=companies.filter(c=>c.name.toLocaleLowerCase('az').includes(needle));
+    const visible=companies.filter(c=>!c.archived_at&&c.name.toLocaleLowerCase('az').includes(needle));
     results.replaceChildren(visible.length?table(['Şirkət','Vəziyyət','Paket'],visible.map(c=>[
       button(c.name,()=>{state.platformCompany=c.id;select();showCompanies();},'link'),
-      element('span',c.active?'Aktiv':'Deaktiv','state-tag'),
+      statusBadge(c.active),
       subscriptions.find(x=>x.company_id===c.id)?.plan_name,
     ])):element('p','Şirkət tapılmadı.'));
   };
   search.querySelector('input').addEventListener('input',showCompanies);
-  list.append(actions(search,button('+ Yeni şirkət',()=>openDialog('Yeni şirkət',form('',[
-    field('name','Şirkətin adı'),
-  ],async values=>{await add('companies',values);await refresh('Şirkət yaradıldı');},'Şirkəti yarat')))),results);
+  list.append(actions(search,button('+ Yeni şirkət',()=>createStructure())),results);
   select();
   showCompanies();
   return columns(list,detail);
@@ -834,6 +1055,7 @@ function setup(data) {
     sections.get(label).push(...items);
   };
   const view = () => {
+    if (state.page==='setup' && manager) for (const key of ['Filiallar','Əməkdaşlar','Növbələr','Ortaq planşetlər','İş şablonları']) sections.delete(key);
     if (!sections.size) return [];
     const requested=setupPages[state.page];
     const selected=sections.has(requested)?requested:sections.has(state.setupSection)?state.setupSection:sections.keys().next().value;
@@ -874,9 +1096,9 @@ function setup(data) {
       ])):element('p','Abunə qeydi yoxdur.'));
     section('Abunələr',area);
   }
-  if (ownerCompanies.length) section('Filiallar',form('Yeni filial',[
-    field('company_id','Şirkət','select',options(ownerCompanies)),field('name','Filialın adı'),
-  ],async v=>{ await add('branches',v); await refresh(); }));
+  if (ownerCompanies.length) section('Filiallar',panel('Şirkətin filialları',
+    table(['Filial','Vəziyyət'],branches.filter(b=>ownerCompanies.some(c=>c.id===b.company_id))
+      .map(b=>[b.name,statusBadge(b.active!==false)]))));
   if (ownerCompanies.length) {
     const jobs=panel('Şirkət vəzifələri',form('',[
       field('company_id','Şirkət','select',options(ownerCompanies)),
@@ -925,7 +1147,7 @@ function setup(data) {
           await rpc('set_kiosk_idle_minutes',{device:item.id,minutes:Number(v.minutes)});
           await refresh('Kilid vaxtı saxlandı');
         },'Müddəti saxla'),button(item.name+' cihazını deaktiv et',async()=>{
-        if (!confirm('Bu planşetin giriş bağlantısı bağlansın?')) return;
+        if (!await askConfirmation('Bu planşetin giriş bağlantısı bağlansın?')) return;
         await rpc('disable_kiosk',{device:item.id});await refresh('Cihaz deaktiv edildi');
       },'secondary'));
       }
@@ -962,17 +1184,13 @@ function setup(data) {
         form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
           await rpc('change_department',{department:d.id,new_name:v.name}); await refresh();
         },'Adı saxla'),button('Şöbəni sil',async()=>{
-          if (!confirm(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
+          if (!await askConfirmation(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
           await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
         },'secondary'));
       departmentPanel.append(edit);
     }
   }
   section('Şöbələr',departmentPanel);
-  if (owner) section('Filiallar',form('Filialın adını dəyiş',[
-    field('id','Filial','select',options(branches.filter(b=>ownerCompanies.some(c=>c.id===b.company_id)))),
-    field('name','Yeni ad'),
-  ],async v=>{await result(client.from('branches').update({name:v.name}).eq('id',v.id)); await refresh();}));
   const branchMembers = members.filter(m=>m.branch_id===branch && !m.archived_at);
   const roles = translated(title).filter(([key])=>[
     ...(owner?['branch_admin']:[]),'manager','shift_lead','worker',
@@ -984,7 +1202,7 @@ function setup(data) {
   const selected = byId(branchMembers,state.staffMember)||branchMembers[0];
   const profileAvailable=selected&&manageable.includes(selected);
   if (selected) staffProfile.append(personRow(selected.full_name,selected.job_title||title[selected.access_role],
-    element('span',selected.active?'Aktiv':'Deaktiv','state-tag')),
+    statusBadge(selected.active),true,selected),
     element('p',byId(departments,selected.department_id)?.name||'Şöbə təyin edilməyib'));
   else staffProfile.append(element('p','Əməkdaş qeydi yoxdur.'));
   const roster=element('div');
@@ -997,7 +1215,7 @@ function setup(data) {
     const rows=branchMembers.filter(m=>m.active===active&&labelMember(m).toLocaleLowerCase('az').includes(query));
     roster.append(element('h3',(active?'Aktiv':'Deaktiv')+' · '+rows.length));
     if (rows.length) roster.append(table(['Ad və soyad','Səlahiyyət','Şöbə'],rows.map(m=>[
-      button(labelMember(m),async()=>{state.staffMember=m.id;await render();},'link'),title[m.access_role],byId(departments,m.department_id)?.name,
+      personButton(m,async()=>{state.staffMember=m.id;await render();}),title[m.access_role],byId(departments,m.department_id)?.name,
     ])));
   }
   };
@@ -1023,13 +1241,13 @@ function setup(data) {
         prefill(field('new_role','Səlahiyyət','select',roles),selected.access_role),
       ],async v=>{ await rpc('edit_member',{...v,member,department:v.department||null}); await refresh(); }));
       staffProfile.append(form('Giriş e-poçtunu dəyiş',[field('email','Yeni e-poçt','email')],
-        async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt dəyişdirildi'); }));
+        async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt Supabase Auth-da dəyişdirildi'); }));
       staffProfile.append(form('Müvəqqəti şifrə təyin et',[field('password','Müvəqqəti şifrə · ən az 12 simvol','password')],
         async v=>{await provision({...v,operation:'reset_password',member}); await refresh('Müvəqqəti şifrə təyin edildi');}));
       staffProfile.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
         await rpc('set_member_active',{member,enabled:!selected.active}); await refresh();
       },'secondary'),button('Əməkdaşı siyahıdan sil',async()=>{
-        if (!confirm(selected.full_name+' siyahıdan silinsin? Əməliyyat tarixçəsi saxlanacaq.')) return;
+        if (!await askConfirmation(selected.full_name+' siyahıdan silinsin? Əməliyyat tarixçəsi saxlanacaq.')) return;
         await rpc('archive_member',{member}); state.staffMember=''; await refresh('Əməkdaş silindi');
       },'secondary'));
     }
@@ -1050,13 +1268,13 @@ function setup(data) {
     form('Yeni səbəb',[field('category','Kateqoriya','select',translated(categories)),field('label','Seçim mətni')],
       async v=>{ await add('reasons',{...v,branch_id:branch}); await refresh(); }));
   const employees = options(members.filter(m=>m.branch_id===branch&&m.active&&!m.archived_at),labelMember);
-  const shiftForm=()=>form('',[
+  const shiftForm=(published)=>form('',[
     field('member','Əməkdaş','select',employees),field('start','Başlanğıc','datetime-local'),
     field('end','Son','datetime-local'),field('break_start','Fasilənin başlanğıcı','datetime-local',[],false),
     field('break_end','Fasilənin sonu','datetime-local',[],false),
     field('leave','İcazə','select',[['false','İş növbəsi'],['true','Təsdiqli icazə']]),
-    field('repeat','Təkrar','select',[['once','Bir dəfə'],['daily','Hər gün'],['weekly','Hər həftə']]),
-    prefill(field('count','Növbə sayı','number'),'1'),
+    ...(!published?[field('repeat','Təkrar','select',[['once','Bir dəfə'],['daily','Hər gün'],['weekly','Hər həftə']]),
+    prefill(field('count','Növbə sayı','number'),'1')]:[]),
   ],async v=>{
     const entry={member:v.member,start:azInput(v.start),end:azInput(v.end),
       break_start:azInput(v.break_start),break_end:azInput(v.break_end),leave:v.leave==='true'};
@@ -1064,9 +1282,16 @@ function setup(data) {
         (entry.break_start && !(entry.break_start>=entry.start && entry.break_end<=entry.end && entry.break_end>entry.break_start))) {
       throw new Error('Növbə və fasilə vaxtlarını yoxlayın.');
     }
+    if (published) {
+      await rpc('edit_published_shift',{shift:published.id,starts:entry.start,ends:entry.end,
+        break_starts:entry.break_start,break_ends:entry.break_end,leave_shift:entry.leave,
+        previous_start:published.planned_start,previous_end:published.planned_end,
+        previous_break_start:published.planned_break_start,previous_break_end:published.planned_break_end,previous_leave:published.on_leave});
+      return refresh('Növbə yeniləndi');
+    }
     const count=v.repeat==='once'?1:Number(v.count);
-    if (!Number.isInteger(count)||count<1||count>28||state.schedule.length+count>100) {
-      throw new Error('1–28 təkrar seçin. Bir planda ən çox 100 növbə ola bilər.');
+    if (!Number.isInteger(count)||count<1||count>28) {
+      throw new Error('1–28 təkrar seçin.');
     }
     const cadence=(v.repeat==='weekly'?7:1)*86400000;
     const batch=Array.from({length:count},(_,i)=>{
@@ -1074,41 +1299,36 @@ function setup(data) {
       return {...entry,start:offset(entry.start),end:offset(entry.end),
         break_start:offset(entry.break_start),break_end:offset(entry.break_end)};
     });
-    const combined=[...state.schedule,...batch].sort((a,b)=>a.start.localeCompare(b.start));
+    const combined=batch.sort((a,b)=>a.start.localeCompare(b.start));
     let previous;
     for (const row of combined.filter(s=>s.member===entry.member&&!s.leave)) {
       if (previous&&previous.end>row.start) throw new Error('Əməkdaşın növbələri üst-üstə düşür.');
       previous=row;
     }
-    state.schedule.push(...batch); state.publishId=null; await render();
-  },'Plana əlavə et');
-  const schedule=panel('Növbə qaralaması');
-  if (state.schedule.length) {
-    schedule.append(table(['Əməkdaş','Başlanğıc','Son',''],state.schedule.map((entry,index)=>[
-      byId(members,entry.member)?.full_name,date(entry.start),date(entry.end),
-      button('Çıxar',async()=>{state.schedule.splice(index,1);state.publishId=null;await render();},'secondary'),
-    ])));
-    schedule.append(form('',[
-      field('template','İş şablonu','select',options(templates),false),
-      field('start','İş zəncirinin başlama vaxtı','datetime-local',[],false),
-    ],async v=>{
-      if (Boolean(v.template)!==Boolean(v.start)) throw new Error('Şablonu və başlama vaxtını birlikdə seçin.');
-      const payload={branch,entries:state.schedule,template:v.template||null,start_at:azInput(v.start)};
-      const fingerprint=JSON.stringify(payload);
-      if (state.publishFingerprint!==fingerprint || !state.publishId) state.publishId=crypto.randomUUID();
-      state.publishFingerprint=fingerprint;
-      await rpc('publish_store_plan',{...payload,plan:state.publishId});
-      state.schedule=[]; state.publishId=null; await refresh('Növbə planı dərc edildi');
-    },'Planı dərc et'));
-  }
-  week=weeklyPlan(data,(member,day)=>{
-    const editor=shiftForm();
+    const payload={branch,entries:batch,template:null,start_at:null};
+    const fingerprint=JSON.stringify(payload);
+    if (state.publishFingerprint!==fingerprint || !state.publishId) state.publishId=crypto.randomUUID();
+    state.publishFingerprint=fingerprint;
+    await rpc('publish_store_plan',{...payload,plan:state.publishId});
+    state.publishId=null;
+    await refresh('Növbə dərc edildi');
+  },published?'Dəyişikliyi saxla':'Növbəni dərc et');
+  week=weeklyPlan(data,(member,day,published)=>{
+    const editor=shiftForm(published);
+    editor.classList.add('shift-form');
     if (member) editor.elements.member.value=member;
-    editor.elements.start.value=day+'T08:00';
-    editor.elements.end.value=day+'T17:00';
-    openDialog('Növbəni planlaşdır · Bakı vaxtı',editor);
+    const localTime=value=>value?new Date(Date.parse(value)+4*3600000).toISOString().slice(0,16):'';
+    editor.elements.start.value=published?localTime(published.planned_start):day+'T08:00';
+    editor.elements.end.value=published?localTime(published.planned_end):day+'T17:00';
+    if (published) {
+      editor.elements.member.disabled=true;
+      editor.elements.break_start.value=localTime(published.planned_break_start);
+      editor.elements.break_end.value=localTime(published.planned_break_end);
+      editor.elements.leave.value=String(published.on_leave);
+    }
+    openDialog(published?'Növbəni redaktə et · Bakı vaxtı':'Növbəni planlaşdır · Bakı vaxtı',editor);
   });
-  section('Növbələr',week.area,...(state.schedule.length?[schedule]:[]));
+  section('Növbələr',week.area);
   const starter=panel('Hazır iş ardıcıllığı',form('',[
     field('preset','Nümunə','select',presets.map((item,index)=>[index,item.name])),
   ],async v=>{state.preset=v.preset;await render();},'Seç'));
@@ -1119,7 +1339,7 @@ function setup(data) {
       members.find(m=>m.branch_id===branch&&m.active&&m.job_title?.toLocaleLowerCase('az')===role.toLocaleLowerCase('az'))?.id));
     starter.append(element('p',preset.steps.map(step=>step[0]).join(' → ')),
       form('',fields,async v=>{
-        if (state.draft.length && !confirm('Cari qaralama hazır ardıcıllıqla əvəz edilsin?')) return;
+        if (state.draft.length && !await askConfirmation('Cari qaralama hazır ardıcıllıqla əvəz edilsin?')) return;
         const assigned=role=>v['role'+roles.indexOf(role)]||'';
         const next=preset.steps.map(([title,criterion,minutes,role,after=[],recipient,reviewer],index)=>({
           key:'s'+(index+1),title,criterion,minutes,member:assigned(role),recipient:assigned(recipient),
@@ -1135,7 +1355,7 @@ function setup(data) {
   const draft = panel('İş zənciri qurucusu');
   if (state.draft.length) {
     draft.append(table(['Addım','İcraçı','Dəqiqə','Asılılıq'],state.draft.map(step=>[step.title,
-        byId(members,step.member)?.full_name,step.minutes,step.after.map(key=>state.draft.find(item=>item.key===key)?.title||key).join(', ')])),
+        memberName(byId(members,step.member)),step.minutes,step.after.map(key=>state.draft.find(item=>item.key===key)?.title||key).join(', ')])),
       button('Son addımı çıxar',async()=>{state.draft.pop(); await render();},'secondary'));
   }
   draft.append(form('',[
@@ -1206,7 +1426,7 @@ async function reports(data) {
   const detail = panel('Göstəricinin detalları',element('p','Baxmaq üçün göstəricini seçin.'));
   const quota = element('div',null,'metrics');
   const showShifts = rows => table(['Əməkdaş','Növbənin başlanğıcı','Faktiki giriş','Faktiki çıxış','Gecikmə səbəbi'],
-    rows.map(s=>[byId(members,s.member_id)?.full_name,date(s.planned_start),date(s.arrived_at),date(s.departed_at),byId(data.reasons,s.delay_reason)?.label]));
+    rows.map(s=>[memberName(byId(members,s.member_id)),date(s.planned_start),date(s.arrived_at),date(s.departed_at),byId(data.reasons,s.delay_reason)?.label]));
   const openTask = t => button(t.title,async()=>{
     const [events,reviews,proofs,handoffs]=await Promise.all([
       read('task_events',q=>q.eq('task_id',t.id).order('created_at')),
@@ -1241,7 +1461,7 @@ async function reports(data) {
       }),button('Geri',async()=>{await render();},'secondary'));
   },'link');
   const showTasks = rows => table(['Tapşırıq','İcraçı','Vəziyyət','İcra vaxtı'],rows.map(t=>
-    [openTask(t),byId(members,t.member_id)?.full_name,title[t.state],date(t.completed_at)]));
+    [openTask(t),memberName(byId(members,t.member_id)),title[t.state],date(t.completed_at)]));
   const percent = (count,total) => total ? count+'/'+total+' · '+Math.round(100*count/total)+'%' : '0 / 0';
   const metric=(name,value,view)=>{
     const control=button('',async()=>{
@@ -1288,7 +1508,7 @@ async function reports(data) {
           actions.append(button('Təsdiqlə',()=>decide(true)),button('Rədd et',()=>decide(false),'secondary'));
           status=actions;
         }
-        return [byId(members,r.member_id)?.full_name,r.completed,r.on_time,status];
+        return [memberName(byId(members,r.member_id)),r.completed,r.on_time,status];
       });
       detail.querySelector('.bonus-results')?.remove();
       const result=table(['Əməkdaş','Tamamlanıb','Vaxtında','Qərar'],body);
@@ -1304,7 +1524,7 @@ async function reports(data) {
       const reason=byId(data.reasons,byId(feedback,item.feedback_id)?.reason_id);
       const card=panel(reason?.label||'Müştəri rəyi',
         element('p',labels[item.status]+' · '+date(item.created_at)),
-        element('p',byId(members,item.assigned_member)?.full_name||''));
+        memberName(byId(members,item.assigned_member)));
       const update=async params=>{
         await rpc('update_feedback_case',{feedback:item.feedback_id,...params});
         await refresh();
@@ -1318,7 +1538,7 @@ async function reports(data) {
       ...(entries.length?entries:[element('p','Şikayət qeydi yoxdur')]));
   },'secondary');
   const ticket = button('Müştəri rəy keçidi yarat',async()=>{
-    const id=await rpc('issue_feedback_ticket',{branch});
+    const id=await rpc('issue_feedback_station',{branch});
     const a=element('a','Rəy ekranını aç'); a.href='./?feedback='+encodeURIComponent(id);
     a.target='_blank'; a.rel='noopener noreferrer';
     detail.replaceChildren(element('h2','Müştəri rəyi'),a);
@@ -1410,7 +1630,7 @@ async function appeals(data) {
   if (!entries.length) content.push(panel('Etiraz qeydi yoxdur'));
   for (const item of entries) {
     const itemPanel=panel(byId(tasks,item.task_id)?.title||'Yoxlamaya etiraz',
-      element('p',(byId(members,item.member_id)?.full_name||'Əməkdaş')+' · '+date(item.created_at)),
+      memberName(byId(members,item.member_id)),element('p',date(item.created_at)),
       element('p',(byId(reasons,item.reason_id)?.label||'—')+' · '+appealStatus[item.status]));
     const review=byId(reviews,item.review_id);
     if (review) itemPanel.append(element('p',(review.accepted?'Yoxlama təsdiqlənib':'Düzəlişə qaytarılıb')+
@@ -1469,7 +1689,8 @@ async function render() {
   }
   const my=members.filter(m=>m.user_id===state.session.user.id&&m.active);
   const own=my.map(m=>m.id);
-  const branch=byId(branches,state.branch)?.id||branches[0]?.id||'';
+  const operationalBranches=branches.filter(b=>b.active!==false&&!b.archived_at);
+  const branch=byId(operationalBranches,state.branch)?.id||operationalBranches[0]?.id||'';
   state.branch=branch;
   const manager=!kiosk&&my.some(m=>m.access_role!=='worker' &&
     (m.branch_id===branch||m.company_id===byId(branches,branch)?.company_id&&m.access_role==='owner'));
@@ -1511,7 +1732,7 @@ async function render() {
       navItem('Etirazlar','appeals');
     }
   } else if (manage) navItem('Quruluş','setup');
-  nav.append(button(kiosk?'Kilidlə':'Çıxış',logout,'secondary'));
+  showAccount(my[0],platform);
   const pageTitles={quality:'Keyfiyyət və etirazlar',chain:'İş zəncirləri',handoffs:'Təhvil və keyfiyyət',appeals:'Etirazlar',reports:'Hesabatlar',shifts:'Növbəm',notifications:'Bildirişlər',results:'Nəticələrim'};
   const heading = platform?'Platforma və abunə':inSetup?(setupPages[state.page]||'Quruluş'):pageTitles[state.page]||
     (manager?(title[my.find(m=>m.branch_id===branch&&m.access_role!=='worker')?.access_role||'owner']+' · Bu gün'):
@@ -1523,20 +1744,23 @@ async function render() {
   const content=[pageHead];
   if (kiosk) content.push(kioskCountdown);
   if (my[0]) {
-    pageIntro.append(element('p',my[0].full_name+' · '+title[my[0].access_role],'account-context'));
+    if (!manager) pageIntro.append(element('p','Növbə, tapşırıqlar və bildirişlər'));
   }
-  if (branches.length>1) {
-    const branchPicker=field('branch','Filial','select',options(branches));
+  if (!platform && operationalBranches.length>1) {
+    const branchPicker=field('branch','Filial','select',options(operationalBranches));
     const select=branchPicker.querySelector('select');
     select.value=branch;
     select.onchange=async()=>{
-      state.branch=select.value; state.scheduleWeek=0; state.staffMember=''; state.draft=[]; state.draftName=''; state.draftTemplate=''; state.schedule=[]; state.publishId=null; state.preset=''; state.range={};
+      state.branch=select.value; state.scheduleWeek=0; state.staffMember=''; state.draft=[]; state.draftName=''; state.draftTemplate=''; state.publishId=null; state.preset=''; state.range={};
       try { await render(); } catch(error) { notice.textContent=error.message; }
     };
     pageHead.append(branchPicker);
-  } else if (branch) pageIntro.append(element('p',byId(branches,branch).name,'subheading'));
+  } else if (!platform && branch) pageIntro.append(element('p',byId(branches,branch).name,'subheading'));
   const data={platform,companies,branches,members,jobTitles,subscriptions,devices,own,branch,manager,reasons,departments,templates};
-  if (platform) content.push(platformView(data));
+  if (platform) {
+    data.contracts=await read('service_contracts');
+    content.push(platformView(data));
+  }
   else if (inSetup) content.push(...setup(data));
   else if (manager&&state.page==='reports') content.push(...await reports(data));
   else if (branch&&state.page==='appeals') content.push(...await appeals(data));
@@ -1556,8 +1780,22 @@ async function boot() {
     document.body.dataset.mode='feedback';
     const [data]=await rpc('feedback_form',{ticket});
     if (!data) { show(panel('Rəy keçidinin vaxtı bitib')); return; }
-    const goFeedback=(answer,reason=null)=>rpc('submit_feedback',{ticket,answer,reason}).then(()=>
-      show(panel('Rəyiniz üçün təşəkkür edirik')));
+    let submitting=false;
+    const goFeedback=async(answer,reason=null)=>{
+      if (submitting) return;
+      submitting=true;
+      try {
+        await rpc('submit_feedback',{ticket,answer,reason});
+        screen.replaceChildren(panel('Rəyiniz üçün təşəkkür edirik',element('p','5 saniyə sonra yenidən rəy vermək olar.')));
+        setTimeout(async()=>{
+          try {
+            const [next]=await rpc('feedback_form',{ticket});
+            if (next) {submitting=false;openQuestion();}
+            else screen.replaceChildren(panel('Yeni rəy keçidi tələb olunur'));
+          } catch(error) {screen.replaceChildren(panel('Rəy ekranı açılmadı',element('p',error.message),button('Yenidən yoxla',boot)));}
+        },5000);
+      } catch(error) {submitting=false;throw error;}
+    };
     const screen=element('div',null,'feedback-screen');
     const buttons=element('div',null,'feedback-options');
     buttons.append(button('Bəli',()=>goFeedback('yes')),button('Orta',()=>goFeedback('neutral'),'warning'),

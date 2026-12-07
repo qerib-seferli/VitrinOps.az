@@ -32,9 +32,18 @@ Deno.serve(async (request) => {
       });
       return error ? reply("Şifrə dəyişdirilmədi", 422) : reply("Müvəqqəti şifrə təyin edildi", 200);
     }
-    if (typeof body.email !== "string" || !body.email.trim()) return reply("E-poçt daxil edin", 400);
-    const { error } = await admin.auth.admin.updateUserById(target, { email: body.email.trim(), email_confirm: true });
-    return error ? reply("E-poçt dəyişdirilmədi. Ünvanı yoxlayın.", 422) : reply("E-poçt dəyişdirildi", 200);
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
+      return reply("Düzgün e-poçt ünvanı daxil edin", 400);
+    const { error } = await admin.auth.admin.updateUserById(target, { email, email_confirm: true });
+    if (error) {
+      console.error("Authentication email update failed", error.code);
+      return reply("E-poçt dəyişdirilmədi. Ünvanı yoxlayın.", 422);
+    }
+    const verified = await admin.auth.admin.getUserById(target);
+    if (verified.error || verified.data.user?.email?.toLowerCase() !== email)
+      return reply("Auth-da yeni e-poçt təsdiqlənmədi. Yenidən yoxlayın.", 502);
+    return reply("E-poçt Supabase Auth-da dəyişdirildi", 200);
   }
   if (!body || typeof body.email !== "string" || typeof body.full_name !== "string"
       || !body.full_name.trim() || body.full_name.trim().length > 120 || typeof body.password !== "string"

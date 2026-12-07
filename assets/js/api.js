@@ -71,3 +71,20 @@ export async function uploadProof(task, file) {
     URL.revokeObjectURL(url);
   }
 }
+
+export async function uploadAvatar(file, userId) {
+  if (!file?.size || file.size > 15_000_000) throw new Error('15 MB-dan kiçik şəkil seçin.');
+  const source=URL.createObjectURL(file);
+  const bucket=client.storage.from('vo-avatars');
+  const path=userId+'/'+crypto.randomUUID()+'.jpg';
+  try {
+    const image=new Image();
+    image.src=source;
+    await image.decode().catch(()=>{throw new Error('Şəkil açıla bilmədi. JPEG və ya PNG seçin.');});
+    const data=await scale(image,256,.8);
+    if (!data || data.size>100000) throw new Error('Şəkil optimallaşdırılmadı.');
+    await result(bucket.upload(path,data,{contentType:'image/jpeg',cacheControl:'3600'}));
+    await rpc('set_profile_avatar',{path});
+    return path;
+  } finally { URL.revokeObjectURL(source); }
+}
