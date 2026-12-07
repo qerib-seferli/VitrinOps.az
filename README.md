@@ -4,13 +4,12 @@ Mağaza növbələri, iş zəncirləri, təhvil, yoxlama və filial hesabatları
 
 ## Mövcud layihəyə toplu yeniləmə
 
-1. **Supabase → SQL Editor** bölməsində bu faylları sırayla tam işlədin:
-   - `supabase/pilot-upgrade.sql`
-   - `supabase/service-upgrade.sql`
-   - `supabase/device-upgrade.sql`
-   Hər faylın son əmri `commit;`-dir. Bu ardıcıllıq əsas `setup.sql` və `management-upgrade.sql` artıq işlədilmiş layihə üçündür.
-2. **Supabase → Edge Functions** bölməsində `kiosk-login` funksiyasını `supabase/functions/kiosk-login/index.ts` faylından yerləşdirin. Legacy JWT gateway yoxlamasını söndürün. Bu funksiya filiala bağlı cihazı və aktiv işçi profilini serverdə yoxladıqdan sonra əməkdaşın Supabase Auth şifrəsini təsdiqləyir. Server dəyişənləri mövcud Supabase layihəsindən gəlir.
-3. ZIP-dəki faylları GitHub reposunun kökünə eyni qovluq yolları ilə yükləyin. **Actions** yoxlamasını və yayımı gözləyin.
+Bu dəyişikliklər yüklənmiş son GitHub ZIP-i üzərində hazırlanıb.
+
+1. **Supabase → SQL Editor** bölməsində `supabase/workspace-upgrade.sql` faylını bütöv işlədin. Bu fayl hazır quraşdırmanın üzərinə növbə təhvili və planşetin kilid müddətini əlavə edir.
+2. ZIP-in içindəki faylları GitHub reposunun kökünə, qovluq yollarını saxlayaraq yükləyin. GitHub Pages yayımlandıqdan sonra tətbiqi yenidən açın.
+
+Yeni Supabase layihəsi qurursunuzsa əvvəlcə `setup.sql`, `management-upgrade.sql`, `pilot-upgrade.sql`, `service-upgrade.sql` və `device-upgrade.sql` ardıcıllığını tamamlayın. Hazır layihədə onların təkrarına ehtiyac yoxdur. Mövcud `kiosk-login` və `provision-user` funksiyaları istifadə olunur.
 
 ## Meyvəçi MİDA qəbul sınağı
 
@@ -24,9 +23,13 @@ Mağaza növbələri, iş zəncirləri, təhvil, yoxlama və filial hesabatları
 
 ## Ortaq planşet və abunə
 
-Şirkət və ya filial admini **Quruluş → Ortaq planşetlər** bölməsində cihaz yaradır və göstərilən qoşulma keçidini həmin planşetdə açır. Keçidi yalnız səlahiyyətli şəxsə verin. İşçi adını seçir və şəxsi şifrəsini daxil edir. E-poçt siyahıda göstərilmir. Kiliddən sonra növbəti işçi öz hesabını seçə bilir. Deaktiv cihazda siyahı və yeni giriş bağlanır. Artıq açıq sessiya öz kilid müddətinə tabedir.
+Şirkət və ya filial admini **Quruluş → Ortaq planşetlər** bölməsində cihaz yaradır və göstərilən qoşulma keçidini həmin planşetdə açır. Keçidi yalnız səlahiyyətli şəxsə verin. İşçi adını seçir və şəxsi şifrəsini daxil edir. E-poçt siyahıda göstərilmir. Admin hər qoşulmuş planşet üçün 1–5 dəqiqəlik fəaliyyətsizlik müddəti seçə və həmin cihazda kameranın açıldığını yoxlaya bilər. Kiliddən sonra növbəti işçi öz hesabını seçə bilir. Deaktiv cihazda siyahı və yeni giriş bağlanır. Artıq açıq sessiya öz kilid müddətinə tabedir.
 
-Platforma admini **Quruluş → Abunələr** bölməsində şirkət paketini, vəziyyətini və müddətini qeyd edir. Şirkət admini öz məlumatını görür. Ödəniş qəbulu və avtomatik hesab kəsilməsi qoşulmayıb. Üz təsdiqi və barmaq izi girişinə uyğun inteqrasiya seçilməlidir.
+Platforma admini **Quruluş → Abunələr** bölməsində şirkət paketini, vəziyyətini və müddətini qeyd edir. Şirkət admini öz məlumatını görür. Ödəniş qəbulu və avtomatik hesab kəsilməsi qoşulmayıb. Üz tanıma, ortaq cihazda barmaq izi ilə əməkdaşın müəyyənləşdirilməsi və şəxsi telefonda cihaz açarı hazır paketə daxil edilməyib. Kamera testi yalnız kamera icazəsini yoxlayır.
+
+**Növbə təhvili.** İşçi «Növbəm» bölməsindən alan əməkdaşı seçir və açıq işləri qısa qeyddə yazır. Alan əməkdaş növbə təhvilini öz hesabından təsdiqləyir. Göndərilmiş təhvil açıq qaldığı müddətdə göndərənin növbəsi bağlana bilməz. Göndərən qəbuldan əvvəl sorğunu ləğv edə bilər. Mövcud tapşırıqların məsulu iş zəncirində ayrıca dəyişdirilir.
+
+**Bağlantı kəsildikdə.** Açıq formanın məlumatları ekranda qalır. Bağlantı gəldikdə göndərmə düyməsinə yenidən basın. Avtomatik oflayn göndəriş növbəsi qurulmayıb.
 
 ## Foto saxlanması və yoxlamalar
 
