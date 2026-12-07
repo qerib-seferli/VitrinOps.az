@@ -67,3 +67,6 @@ table th,table td{overflow-wrap:anywhere}
   .setup-menu{grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
   .setup-menu button{text-align:center}
 }
+
+.kiosk-roster{display:grid;gap:.5rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))}
+.kiosk-roster button{text-align:left;overflow-wrap:anywhere;min-height:52px}

@@ -107,4 +107,30 @@ language sql stable security definer set search_path='' as $$
 $$;
 revoke execute on function public.store_task_availability(uuid[]) from public,anon;
 grant execute on function public.store_task_availability(uuid[]) to authenticated;
+create or replace function public.store_branch_comparison(
+  period_start timestamptz default null, period_end timestamptz default null
+)
+returns table(branch_id uuid, company_name text, branch_name text,
+  planned bigint, arrived bigint, late bigint, completed bigint, due_tasks bigint, on_time bigint)
+language sql stable security definer set search_path='' as $$
+  select b.id,c.name,b.name,s.planned,s.arrived,s.late,t.completed,t.due_tasks,t.on_time
+  from public.branches b join public.companies c on c.id=b.company_id
+  cross join lateral (
+    select count(*) as planned, count(*) filter(where sh.arrived_at is not null) as arrived,
+      count(*) filter(where sh.arrived_at>sh.planned_start) as late
+    from public.shifts sh where sh.branch_id=b.id and not sh.on_leave and sh.planned_start<=now()
+      and (period_start is null or sh.planned_start>=period_start)
+      and (period_end is null or sh.planned_start<period_end)
+  ) s
+  cross join lateral (
+    select count(*) filter(where w.state='done') as completed,count(*) as due_tasks,
+      count(*) filter(where w.state='done' and w.completed_at<=w.due_at) as on_time
+    from public.tasks w where w.branch_id=b.id and w.available_at<=now()
+      and (period_start is null or w.available_at>=period_start)
+      and (period_end is null or w.available_at<period_end)
+  ) t
+  where private.company_access(c.id,true) order by c.name,b.name
+$$;
+revoke execute on function public.store_branch_comparison(timestamptz,timestamptz) from public,anon;
+grant execute on function public.store_branch_comparison(timestamptz,timestamptz) to authenticated;
 commit;

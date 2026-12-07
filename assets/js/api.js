@@ -26,6 +26,19 @@ export async function provision(values) {
   if (!response.ok) throw new Error(data.message || 'Hesab yaradılmadı');
 }
 
+export async function signInKiosk(values) {
+  const response=await fetch(project+'/functions/v1/kiosk-login',{
+    method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',apikey:key},
+    body:JSON.stringify(values),
+  });
+  const data=await response.json();
+  if (!response.ok) throw new Error(response.status===429?'Çox cəhd edilib. Bir qədər sonra yenidən yoxlayın.':
+    (data.message||'Ortaq cihazda giriş alınmadı.'));
+  return result(client.auth.setSession({
+    access_token:data.access_token, refresh_token:data.refresh_token,
+  }));
+}
+
 async function scale(image, edge, quality) {
   const canvas = document.createElement('canvas');
   const ratio = Math.min(1, edge / Math.max(image.width, image.height));

@@ -8,3 +8,6 @@ verify_jwt = false
 
 [functions.provision-user]
 verify_jwt = false
+
+[functions.kiosk-login]
+verify_jwt = false
