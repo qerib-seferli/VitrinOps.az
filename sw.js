@@ -1,6 +1,6 @@
 const base = new URL(self.registration.scope);
 const prefix = 'vitrinops-offline:' + base.pathname + ':';
-const cacheName = prefix + 'v7';
+const cacheName = prefix + 'v8';
 const offline = new URL('offline.html', base).href;
 const resources = [
   offline,

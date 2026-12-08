@@ -306,3 +306,11 @@ select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient
   body[data-mode=staff] header nav {grid-row:3}
   .platform-workspace {grid-template-columns:minmax(0,1fr)}
 }
+
+.login-screen form .password-control .icon-button {width:44px;inset-inline-end:3px}
+.branch-logo {display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:8px;background:#e6f5ee;color:#006d4e;overflow:hidden}
+.branch-logo img {width:100%;height:100%;object-fit:contain}
+.platform-branch-card {border:1px solid #c6e2d5;border-radius:10px;margin-top:.75rem;padding:.3rem .65rem .65rem}
+.platform-branch-card .workspace-row {border:0}
+.platform-branch-card .action-group {margin-top:.25rem}
+.platform-workspace .company-choice.selected {background:#e5f5ed;padding-inline:.45rem;border-radius:6px}

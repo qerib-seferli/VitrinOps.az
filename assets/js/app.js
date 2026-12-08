@@ -134,8 +134,23 @@ function show(...items) {
   app.replaceChildren(networkStatus,...items);
   app.setAttribute('aria-busy', 'false');
 }
+const referenceReads=new Map();
+function reference(key,load) {
+  const existing=referenceReads.get(key);
+  if (existing && existing.expires>Date.now()) return existing.promise;
+  const entry={expires:Infinity,promise:null};
+  entry.promise=Promise.resolve().then(load).then(value=>{
+    entry.expires=Date.now()+30000;
+    return value;
+  }).catch(error=>{
+    if (referenceReads.get(key)===entry) referenceReads.delete(key);
+    throw error;
+  });
+  referenceReads.set(key,entry);
+  return entry.promise;
+}
 function go(page) { state.page = page; return render(); }
-async function refresh(message = 'Saxlanıldı') { await render(); notice.textContent = message; }
+async function refresh(message = 'Saxlanıldı') { referenceReads.clear(); await render(); notice.textContent = message; }
 
 const deviceStorage='vitrinops:kiosk-device';
 let idleMs=120000;
@@ -241,6 +256,7 @@ function login() {
   show(screen);
 }
 async function logout() {
+  referenceReads.clear();
   state.generation++;
   stopLive();
   state.session = null;
@@ -369,46 +385,59 @@ function memberName(member) {
   else label.textContent='—';
   return label;
 }
-function photoPicker(name,caption,required=false) {
+function photoPicker(name,caption,required=false,kind='image') {
   const label=field(name,caption,'file',[],required);
   const input=label.querySelector('input');
   const surface=element('span',null,'file-picker-surface');
-  const filename=element('span','Şəkil seçin');
-  surface.append(icon('photo'),filename);
-  input.addEventListener('change',()=>{filename.textContent=input.files[0]?.name||'Şəkil seçin';});
+  const prompt=kind==='pdf'?'PDF seçin':'Şəkil seçin';
+  const filename=element('span',prompt);
+  surface.append(icon(kind==='pdf'?'task':'photo'),filename);
+  input.addEventListener('change',()=>{filename.textContent=input.files[0]?.name||prompt;});
   label.classList.add('photo-picker');
   label.append(surface);
   return label;
 }
+const pendingLogos=new Map();
+function loadBranchLogo(branch) {
+  const key='vo-logo:'+branch.id;
+  const version=branch.logo_version;
+  const valid=data=>typeof data==='string'&&data.startsWith('data:image/jpeg;base64,');
+  try {
+    const saved=JSON.parse(localStorage.getItem(key)||'null');
+    if (saved?.version===version&&valid(saved.data)) return Promise.resolve(saved.data);
+  } catch {}
+  const requestKey=key+':'+version;
+  if (pendingLogos.has(requestKey)) return pendingLogos.get(requestKey);
+  const request=rpc('get_branch_logo',{branch:branch.id,version}).then(data=>{
+    if (!valid(data)) return null;
+    try {localStorage.setItem(key,JSON.stringify({version,data}));} catch {}
+    return data;
+  }).finally(()=>pendingLogos.delete(requestKey));
+  pendingLogos.set(requestKey,request);
+  return request;
+}
+
+function branchLogo(branch) {
+  const badge=element('span',null,'branch-logo');
+  badge.setAttribute('aria-hidden','true');
+  badge.append(icon('branch'));
+  if (branch.logo_version) loadBranchLogo(branch).then(data=>{
+    if (!data) return;
+    const img=element('img');
+    img.alt='';
+    img.onload=()=>badge.replaceChildren(img);
+    img.src=data;
+  }).catch(()=>{});
+  return badge;
+}
+
 function showBranchBrand(branch) {
   const version=branch?branch.id+':'+(branch.logo_version||'')+':'+branch.name:'';
   if (version===brandVersion) return;
   brandVersion=version;
   branchBrand.replaceChildren();
   branchBrand.hidden=!branch;
-  if (!branch) return;
-  const img=element('img');
-  img.alt='';
-  img.width=30;
-  img.height=30;
-  if (branch.logo_version) branchBrand.append(img);
-  branchBrand.append(element('strong',branch.name));
-  if (!branch.logo_version) return;
-  const key='vo-logo:'+branch.id;
-  const showLogo=data=>{
-    if (data?.startsWith('data:image/jpeg;base64,')) img.src=data;
-    else img.remove();
-  };
-  try {
-    const saved=JSON.parse(localStorage.getItem(key)||'null');
-    if (saved?.version===branch.logo_version) {showLogo(saved.data);return;}
-  } catch {}
-  rpc('get_branch_logo',{branch:branch.id,version:branch.logo_version}).then(data=>{
-    if (!img.isConnected||brandVersion!==version) return;
-    showLogo(data);
-    if (!data) return;
-    try {localStorage.setItem(key,JSON.stringify({version:branch.logo_version,data}));} catch {}
-  }).catch(()=>{img.remove();if (brandVersion===version) brandVersion='';});
+  if (branch) branchBrand.append(branchLogo(branch),element('strong',branch.name));
 }
 
 function showAccount(me,platform) {
@@ -987,7 +1016,7 @@ function contractFields(existing,scopeName) {
 }
 function editContract(company,branch,existing) {
   const name=branch?.name||company.name;
-  const pdf=field('pdf','Müqavilə PDF-i · maksimum 10 MB','file',[],false);
+  const pdf=photoPicker('pdf','Müqavilə PDF-i · maksimum 10 MB',false,'pdf');
   pdf.querySelector('input').accept='application/pdf,.pdf';
   const paid=prefillInput(field('paid','Qeyd edilmiş ödəniş (AZN)','number'),existing?.paid_azn??0);
   paid.querySelector('input').step='.01';
@@ -1060,8 +1089,11 @@ function platformView(data) {
     branchList.append(button('+ Yeni filial',()=>createStructure(current)));
     for (const branch of branchRows) {
       const agreement=getContract(branch.id);
-      branchList.append(personRow(branch.name,agreement?money(agreement.monthly_azn)+' / ay':'Müqavilə qeydi yoxdur',
-        statusBadge(branch.active),false),actions(button('Redaktə et',()=>openDialog('Filialı redaktə et',form('',[
+      const row=personRow(branch.name,agreement?money(agreement.monthly_azn)+' / ay':'Müqavilə qeydi yoxdur',
+        statusBadge(branch.active),false);
+      row.prepend(branchLogo(branch));
+      const card=element('div',null,'platform-branch-card');
+      card.append(row,actions(button('Redaktə et',()=>openDialog('Filialı redaktə et',form('',[
           prefillInput(field('name','Filialın adı'),branch.name),photoPicker('logo','Filial loqosu'),
           prefillInput(field('active','Vəziyyət','select',[[true,'Aktiv'],[false,'Passiv']]),String(branch.active)),
         ],async v=>{
@@ -1069,6 +1101,7 @@ function platformView(data) {
           await refresh('Filial yeniləndi');
         })),'secondary'),button('Müqavilə',()=>editContract(current,branch,agreement),'secondary'),
         button('Sil',()=>archive(branch),'danger')));
+      branchList.append(card);
     }
     const summary=element('div',null,'workspace-context');
     summary.append(icon('branch'),element('strong',current.name),
@@ -1106,7 +1139,7 @@ function platformView(data) {
     const needle=search.querySelector('input').value.trim().toLocaleLowerCase('az');
     const visible=companies.filter(c=>!c.archived_at&&c.name.toLocaleLowerCase('az').includes(needle));
     results.replaceChildren(visible.length?table(['Şirkət','Vəziyyət','Paket'],visible.map(c=>[
-      button(c.name,()=>{state.platformCompany=c.id;select();showCompanies();},'link'),
+      button(c.name,()=>{state.platformCompany=c.id;select();showCompanies();},'link company-choice'+(state.platformCompany===c.id?' selected':'')),
       statusBadge(c.active),
       subscriptions.find(x=>x.company_id===c.id)?.plan_name,
     ])):element('p','Şirkət tapılmadı.'));
@@ -1219,6 +1252,7 @@ function setup(data) {
     ],async v=>{
       const device_secret=key();
       const device=await rpc('create_kiosk',{branch,device_name:v.name,device_secret});
+      referenceReads.delete('devices:'+branch);
       await render();
       showLink(device,device_secret);
     },'Qoşulma keçidi yarat'));
@@ -1779,10 +1813,17 @@ async function appeals(data) {
 
 const setupPages={branches:'Filiallar',staff:'Əməkdaşlar',schedule:'Növbələr',templates:'İş şablonları',devices:'Ortaq planşetlər'};
 async function render() {
+  const generation=state.generation+1;
+  try { await renderPage(); }
+  finally { if (generation===state.generation) app.setAttribute('aria-busy','false'); }
+}
+async function renderPage() {
   const generation=++state.generation;
   if (!state.session) { login(); return; }
   app.setAttribute('aria-busy','true');
-  const mustChange = await rpc('password_change_required');
+  const [mustChange,platform]=await reference('access',()=>Promise.all([
+    rpc('password_change_required'),rpc('is_platform_admin'),
+  ]));
   if (generation!==state.generation) return;
   if (mustChange) {
     nav.replaceChildren(button(kiosk?'Kilidlə':'Çıxış',logout,'secondary'));
@@ -1798,12 +1839,12 @@ async function render() {
     },'Şifrəni yenilə'));
     return;
   }
-  const [platform,companies,branches,members,jobTitles,subscriptions,devices]=await Promise.all([
-    rpc('is_platform_admin'),read('companies',q=>q.order('name')),read('branches',q=>q.order('name')),
-    read('members',q=>q.order('full_name')),
-    kiosk?[]:read('company_job_titles',q=>q.order('name')),
-    kiosk?[]:read('company_subscriptions',q=>q.order('created_at',{ascending:false})),
-    kiosk?[]:read('kiosk_devices',q=>q.order('name')),
+  const [companies,branches,members,platformSubscriptions,contracts]=await Promise.all([
+    reference('companies',()=>read('companies',q=>q.order('name'))),
+    reference('branches',()=>read('branches',q=>q.order('name'))),
+    platform?[]:reference('members',()=>read('members',q=>q.order('full_name'))),
+    platform?reference('subscriptions',()=>read('company_subscriptions',q=>q.order('created_at',{ascending:false}))):[],
+    platform?reference('contracts',()=>read('service_contracts')):[],
   ]);
   if (generation!==state.generation) return;
   if (kiosk && (platform || members.some(x=>x.user_id===state.session.user.id&&x.access_role!=='worker'))) {
@@ -1812,15 +1853,24 @@ async function render() {
   const my=members.filter(m=>m.user_id===state.session.user.id&&m.active);
   const own=my.map(m=>m.id);
   const operationalBranches=branches.filter(b=>b.active!==false&&!b.archived_at);
-  const branch=byId(operationalBranches,state.branch)?.id||operationalBranches[0]?.id||'';
+  const branch=platform?'':byId(operationalBranches,state.branch)?.id||operationalBranches[0]?.id||'';
   state.branch=branch;
   const manager=!kiosk&&my.some(m=>m.access_role!=='worker' &&
     (m.branch_id===branch||m.company_id===byId(branches,branch)?.company_id&&m.access_role==='owner'));
-  const [reasons,departments,templates]=branch?await Promise.all([
-    read('reasons',q=>q.eq('branch_id',branch).order('label')),
-    read('departments',q=>q.eq('branch_id',branch).order('name')),
-    manager?read('workflow_templates',q=>q.eq('branch_id',branch).order('name')):[],
-  ]):[[],[],[]];
+  const setupRoute=!platform&&(state.page==='setup'||Boolean(setupPages[state.page])||!branch);
+  const owner=my.some(m=>m.access_role==='owner');
+  const [reasons,departments,templates,jobTitles,ownerSubscriptions,devices]=await Promise.all([
+    branch&&!platform?reference('reasons:'+branch,()=>read('reasons',q=>q.eq('branch_id',branch).order('label'))):[],
+    branch&&!platform&&(setupRoute||state.page==='reports')?
+      reference('departments:'+branch,()=>read('departments',q=>q.eq('branch_id',branch).order('name'))):[],
+    branch&&manager&&setupRoute?reference('templates:'+branch,
+      ()=>read('workflow_templates',q=>q.eq('branch_id',branch).order('name'))):[],
+    !platform&&!kiosk&&setupRoute?reference('jobs',()=>read('company_job_titles',q=>q.order('name'))):[],
+    owner&&setupRoute?reference('subscriptions',()=>read('company_subscriptions',q=>q.order('created_at',{ascending:false}))):[],
+    !platform&&branch&&state.page==='devices'?reference('devices:'+branch,
+      ()=>read('kiosk_devices',q=>q.eq('branch_id',branch).order('name'))):[],
+  ]);
+  const subscriptions=platform?platformSubscriptions:ownerSubscriptions;
   if (generation!==state.generation) return;
   nav.replaceChildren();
   const manage=platform||manager||my.some(m=>m.access_role==='owner');
@@ -1881,7 +1931,7 @@ async function render() {
   showBranchBrand(platform?null:byId(branches,branch));
   const data={platform,companies,branches,members,jobTitles,subscriptions,devices,own,branch,manager,reasons,departments,templates};
   if (platform) {
-    data.contracts=await read('service_contracts');
+    data.contracts=contracts;
     content.push(platformView(data));
   }
   else if (inSetup) content.push(...setup(data));
