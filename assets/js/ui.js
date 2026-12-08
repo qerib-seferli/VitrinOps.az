@@ -1,4 +1,5 @@
 const paths = {
+  eye:'M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', eyeOff:'M3 3l18 18 M8 7c7-3 14 5 14 5s-1 2-4 4 M6 8c-2 2-4 4-4 4s4 6 10 6c1 0 2 0 3-1', photo:'M3 6h18v12H3z M8 6l1-2h6l1 2 M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   volume:'M3 9h4l5-4v14l-5-4H3z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12', muted:'M3 9h4l5-4v14l-5-4H3z M16 9l5 6 M21 9l-5 6', close:'M5 5l14 14 M19 5L5 19', back:'M20 12H4 M11 5l-7 7 7 7',
   home: 'M3 10l9-7 9 7v10H3z M9 20v-7h6v7',
   settings: 'M4 7h16 M4 12h16 M4 17h16 M8 5v4 M16 10v4 M10 15v4',

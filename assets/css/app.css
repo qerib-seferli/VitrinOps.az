@@ -272,3 +272,37 @@ body[data-mode=worker] .workspace-heading h1 {font-size:clamp(1.5rem,5vw,2.1rem)
 }
 .personal-entry {border-top:4px solid var(--blue);box-shadow:0 8px 24px #06482b18}
 .kiosk-roster .workspace-avatar {background:white;margin-bottom:.45rem}
+
+.password-control {position:relative;display:block}
+.password-control input {padding-inline-end:3.3rem}
+.password-control .icon-button {position:absolute;inset-inline-end:.16rem;top:50%;transform:translateY(-50%);border:0;background:transparent;min-height:40px}
+.photo-picker {position:relative}
+.photo-picker input[type=file] {position:absolute;inset:1.5rem 0 0;width:100%;opacity:0;cursor:pointer}
+.file-picker-surface {display:flex;align-items:center;gap:.65rem;padding:.85rem;border:1px dashed #80bda6;border-radius:10px;background:#f2fbf6;color:#006d4e;overflow-wrap:anywhere}
+.photo-picker:focus-within .file-picker-surface {outline:2px solid #007653}
+header {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
+header>img {grid-column:1;max-width:100%}
+#branch-brand {grid-column:2;justify-self:center;display:flex;align-items:center;justify-content:center;gap:.5rem;text-align:center;min-width:0;overflow:hidden;font-size:.94rem}
+#branch-brand img {width:30px;height:30px;object-fit:contain;flex:none;border-radius:5px}
+#branch-brand strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#account-bar {grid-column:3;justify-self:end;max-width:100%}
+#account-bar .account-chip {display:flex;align-items:center;gap:.45rem;height:44px;min-height:44px;padding:.2rem .45rem}
+#account-bar .workspace-avatar {display:grid;width:30px;height:30px}
+.account-info {display:grid;line-height:1.1;gap:.18rem;min-width:0}
+.account-info strong,.account-info small {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-info small {font-size:.65rem}
+.schedule-toolbar {display:flex;align-items:center;justify-content:space-between;gap:.65rem;flex-wrap:wrap;margin:.6rem 0}
+.schedule-toolbar .week-nav {margin:0;margin-inline-start:auto}
+.inactive-roster td,.inactive-roster button.link {background:#fff2f3;color:#941927}
+.inactive-roster .workspace-avatar {background:#ffd7dc;color:#941927}
+.platform-workspace {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:1rem}
+.platform-workspace .workspace-context {border:1px solid #b9dfce}
+select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient(45deg,transparent 50%,#006d4e 50%),linear-gradient(135deg,#006d4e 50%,transparent 50%);background-size:5px 5px;background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-repeat:no-repeat}
+@media(max-width:920px){body[data-mode=staff] header nav {grid-column:1/-1}}
+@media(max-width:680px){
+  header {grid-template-columns:minmax(0,1fr) minmax(0,2.3fr)}
+  #account-bar {grid-column:2}
+  #branch-brand {grid-row:2;grid-column:1/-1;min-height:30px}
+  body[data-mode=staff] header nav {grid-row:3}
+  .platform-workspace {grid-template-columns:minmax(0,1fr)}
+}

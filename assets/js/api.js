@@ -88,3 +88,22 @@ export async function uploadAvatar(file, userId) {
     return path;
   } finally { URL.revokeObjectURL(source); }
 }
+
+export async function prepareBranchLogo(file) {
+  if (!file?.size) return null;
+  if (file.size > 15_000_000) throw new Error('15 MB-dan kiçik logo seçin.');
+  const url=URL.createObjectURL(file);
+  try {
+    const image=new Image();
+    image.src=url;
+    await image.decode().catch(()=>{throw new Error('Logo açıla bilmədi. PNG və ya JPEG seçin.');});
+    const jpeg=await scale(image,320,.78);
+    if (!jpeg || jpeg.size>100000) throw new Error('Logo optimallaşdırılmadı.');
+    return await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=()=>reject(new Error('Logo oxunmadı.'));
+      reader.readAsDataURL(jpeg);
+    });
+  } finally { URL.revokeObjectURL(url); }
+}

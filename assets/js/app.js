@@ -1,10 +1,12 @@
-import { addIcon, icon } from './ui.js';
-import { presets } from './work-presets.js';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, signInKiosk } from './api.js?v=13';
+import { addIcon, icon } from './ui.js?v=14';
+import { presets } from './work-presets.js?v=14';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, signInKiosk } from './api.js?v=14';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
 const notice = document.querySelector('#notice');
+const branchBrand=document.querySelector('#branch-brand');
+let brandVersion='';
 const accountBar=document.querySelector('#account-bar');
 const avatarURLs=new Map();
 const args = new URLSearchParams(location.search);
@@ -64,6 +66,8 @@ async function run(control, action) {
   }
   finally { control.disabled = false; }
 }
+const departmentGroups={general:'Ümumi',sales:'Satış və zal',operations:'Əməliyyat və idarəetmə'};
+
 function field(name, caption, kind = 'text', values = [], required = true) {
   const label = element('label', caption);
   const control = element(kind === 'select' ? 'select' : 'input');
@@ -71,7 +75,17 @@ function field(name, caption, kind = 'text', values = [], required = true) {
   control.required = required;
   if (kind === 'select') {
     if (!required || !values.length) control.add(new Option('Seçin', ''));
-    values.forEach(([key, text]) => control.add(new Option(text, key)));
+    const groups=new Map();
+    for (const [key,text,group] of values) {
+      if (!group) {control.add(new Option(text,key));continue;}
+      if (!groups.has(group)) {
+        const optionGroup=element('optgroup');
+        optionGroup.label=group;
+        groups.set(group,optionGroup);
+        control.append(optionGroup);
+      }
+      groups.get(group).append(new Option(text,key));
+    }
   } else {
     control.type = kind;
     if (kind === 'file') control.accept = 'image/*';
@@ -185,6 +199,7 @@ function kioskPicker(screen,pair) {
 }
 
 function login() {
+  showBranchBrand(null);
   accountBar.replaceChildren();
   document.body.dataset.mode='login';
   document.body.classList.toggle('kiosk-login',kiosk);
@@ -201,17 +216,23 @@ function login() {
   const password=entry.querySelector('input[name=password]');
   password.autocomplete='current-password';
   entry.querySelector('input[name=email]').autocomplete='username';
-  entry.querySelector('form').append(button('Şifrəni göstər',async()=>{
+  const wrapper=element('span',null,'password-control');
+  password.before(wrapper);
+  const eye=iconButton('Şifrəni göstər','eye',()=>{
     const visible=password.type==='password';
     password.type=visible?'text':'password';
-    const control=entry.querySelector('button[type=button]');
-    control.textContent=visible?'Şifrəni gizlət':'Şifrəni göstər';
-  },'secondary'));
+    eye.replaceChildren(icon(visible?'eyeOff':'eye'));
+    eye.title=visible?'Şifrəni gizlət':'Şifrəni göstər';
+    eye.setAttribute('aria-label',eye.title);
+    eye.setAttribute('aria-pressed',String(visible));
+  });
+  eye.setAttribute('aria-pressed','false');
+  wrapper.append(password,eye);
   const other = element('a', kiosk ? 'Şəxsi giriş' : 'Ortaq cihaz rejimi');
   other.href = kiosk ? './' : './?kiosk=1';
   const screen=element('div',null,'login-screen');
   const pair=kiosk?pairedDevice():null;
-  screen.append(element('h1',kiosk?'Ortaq planşet':'VitrinOps giriş'),
+  screen.append(element('h1',kiosk?'Ortaq planşet':'Giriş'),
     element('p',kiosk?'Davam etmək üçün əməkdaş seçin.':'Növbələrinizə və tapşırıqlarınıza daxil olun.'));
   if (pair) kioskPicker(screen,pair);
   else if (!kiosk) screen.append(entry);
@@ -348,10 +369,52 @@ function memberName(member) {
   else label.textContent='—';
   return label;
 }
+function photoPicker(name,caption,required=false) {
+  const label=field(name,caption,'file',[],required);
+  const input=label.querySelector('input');
+  const surface=element('span',null,'file-picker-surface');
+  const filename=element('span','Şəkil seçin');
+  surface.append(icon('photo'),filename);
+  input.addEventListener('change',()=>{filename.textContent=input.files[0]?.name||'Şəkil seçin';});
+  label.classList.add('photo-picker');
+  label.append(surface);
+  return label;
+}
+function showBranchBrand(branch) {
+  const version=branch?branch.id+':'+(branch.logo_version||'')+':'+branch.name:'';
+  if (version===brandVersion) return;
+  brandVersion=version;
+  branchBrand.replaceChildren();
+  branchBrand.hidden=!branch;
+  if (!branch) return;
+  const img=element('img');
+  img.alt='';
+  img.width=30;
+  img.height=30;
+  if (branch.logo_version) branchBrand.append(img);
+  branchBrand.append(element('strong',branch.name));
+  if (!branch.logo_version) return;
+  const key='vo-logo:'+branch.id;
+  const showLogo=data=>{
+    if (data?.startsWith('data:image/jpeg;base64,')) img.src=data;
+    else img.remove();
+  };
+  try {
+    const saved=JSON.parse(localStorage.getItem(key)||'null');
+    if (saved?.version===branch.logo_version) {showLogo(saved.data);return;}
+  } catch {}
+  rpc('get_branch_logo',{branch:branch.id,version:branch.logo_version}).then(data=>{
+    if (!img.isConnected||brandVersion!==version) return;
+    showLogo(data);
+    if (!data) return;
+    try {localStorage.setItem(key,JSON.stringify({version:branch.logo_version,data}));} catch {}
+  }).catch(()=>{img.remove();if (brandVersion===version) brandVersion='';});
+}
+
 function showAccount(me,platform) {
   const profile=me&&!kiosk?button('',()=>{
     const previous=me.avatar_path;
-    openDialog('Profil şəkli',form('',[field('photo','Şəkil seç','file')],async ({photo})=>{
+    openDialog('Profil şəkli',form('',[photoPicker('photo','Profil rəsmi',true)],async ({photo})=>{
       const path=await uploadAvatar(photo,state.session.user.id);
       if (previous && previous!==path) {
         await client.storage.from('vo-avatars').remove([previous]).catch(console.error);
@@ -360,7 +423,11 @@ function showAccount(me,platform) {
       await refresh('Profil şəkli saxlandı');
     }));
   },'secondary account-chip'):element('div',null,'account-chip');
-  if (me) profile.append(memberName(me),element('small',title[me.access_role]));
+  if (me) {
+    const info=element('span',null,'account-info');
+    info.append(element('strong',me.full_name),element('small',title[me.access_role]));
+    profile.append(avatar(me),info);
+  }
   else profile.append(element('span',platform?'Sistem administratoru':state.session.user.email||'Hesab'));
   if (me&&!kiosk) profile.title='Profil şəklini dəyiş';
   const speaker=iconButton('Səsi aç','muted',async()=>{
@@ -831,7 +898,9 @@ function weeklyPlan(data,openShift) {
   navRow.append(button('Əvvəlki',async()=>{offset--;await load();},'secondary'),label,
     button('Növbəti',async()=>{offset++;await load();},'secondary'));
   navRow.append(button('Bu həftə',()=>{offset=0;return load();},'secondary'),button('+ Növbə əlavə et',()=>openShift(null,dayFormat.format(new Date(monday+offset*7*dayMs)))));
-  area.append(tabs,navRow,rows);
+  const toolbar=element('div',null,'schedule-toolbar');
+  toolbar.append(tabs,navRow);
+  area.append(toolbar,rows);
   return {area,load};
 }
 
@@ -952,9 +1021,12 @@ function editContract(company,branch,existing) {
 function createStructure(company=null) {
   const heading=company?'Yeni filial':'Yeni şirkət';
   openDialog(heading,form('',[field('name',company?'Filialın adı':'Şirkətin adı'),
+    ...(company?[photoPicker('logo','Filial loqosu')]:[]),
     ...contractFields(null,company?'Filial':'Şirkət')],async v=>{
-    const id=await rpc('platform_structure',{operation:company?'create_branch':'create_company',company:company?.id??null,
-      label:v.name,amount:Number(v.amount),terms_text:v.terms,starts:v.starts});
+    const values={operation:company?'create_branch':'create_company',company:company?.id??null,
+      label:v.name,amount:Number(v.amount),terms_text:v.terms,starts:v.starts};
+    const id=company?await rpc('save_branded_branch',{...values,branch:null,enabled:true,
+      image_data:await prepareBranchLogo(v.logo)}):await rpc('platform_structure',values);
     state.platformCompany=company?.id??id;
     await refresh(company?'Filial yaradıldı':'Şirkət yaradıldı');
   },'Yarat və müqaviləni saxla'));
@@ -990,10 +1062,10 @@ function platformView(data) {
       const agreement=getContract(branch.id);
       branchList.append(personRow(branch.name,agreement?money(agreement.monthly_azn)+' / ay':'Müqavilə qeydi yoxdur',
         statusBadge(branch.active),false),actions(button('Redaktə et',()=>openDialog('Filialı redaktə et',form('',[
-          prefillInput(field('name','Filialın adı'),branch.name),
+          prefillInput(field('name','Filialın adı'),branch.name),photoPicker('logo','Filial loqosu'),
           prefillInput(field('active','Vəziyyət','select',[[true,'Aktiv'],[false,'Passiv']]),String(branch.active)),
         ],async v=>{
-          await rpc('platform_structure',{operation:'edit_branch',company:current.id,branch:branch.id,label:v.name,enabled:v.active==='true'});
+          await rpc('save_branded_branch',{operation:'edit_branch',company:current.id,branch:branch.id,label:v.name,enabled:v.active==='true',amount:null,terms_text:null,starts:null,image_data:await prepareBranchLogo(v.logo)});
           await refresh('Filial yeniləndi');
         })),'secondary'),button('Müqavilə',()=>editContract(current,branch,agreement),'secondary'),
         button('Sil',()=>archive(branch),'danger')));
@@ -1043,7 +1115,9 @@ function platformView(data) {
   list.append(actions(search,button('+ Yeni şirkət',()=>createStructure())),results);
   select();
   showCompanies();
-  return columns(list,detail);
+  const workspace=columns(list,detail);
+  workspace.classList.add('platform-workspace');
+  return workspace;
 }
 
 function setup(data) {
@@ -1094,7 +1168,8 @@ function setup(data) {
       rows.length?table(['Şirkət','Paket','Vəziyyət','Müddətin sonu'],rows.map(item=>[
         byId(companies,item.company_id)?.name,item.plan_name,labels[item.status],item.period_end,
       ])):element('p','Abunə qeydi yoxdur.'));
-    section('Abunələr',area);
+    area.prepend(element('p','Burada şirkətin VitrinOps istifadə paketi, vəziyyəti və bitmə tarixi göstərilir. Paketi sistem administratoru idarə edir.'));
+    section('Xidmət paketi',area);
   }
   if (ownerCompanies.length) section('Filiallar',panel('Şirkətin filialları',
     table(['Filial','Vəziyyət'],branches.filter(b=>ownerCompanies.some(c=>c.id===b.company_id))
@@ -1123,34 +1198,55 @@ function setup(data) {
   const branchAdmin = members.some(m=>data.own.includes(m.id) && m.branch_id===branch && m.access_role==='branch_admin');
   const canManage = owner || branchAdmin;
   if (canManage) {
+    const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
+    const showLink=(device,secret)=>{
+      const url=new URL('./?kiosk=1',location.href);
+      url.hash='pair='+device+'.'+secret;
+      const input=field('pair_url','Planşetə göndəriləcək keçid','url');
+      const control=input.querySelector('input');
+      control.value=url.href;
+      control.readOnly=true;
+      const body=element('div');
+      body.append(input,button('Keçidi kopyala',async()=>{
+        try {await navigator.clipboard.writeText(url.href);}
+        catch {control.focus();control.select();}
+      }));
+      openDialog('Cihaz qoşulma keçidi',body);
+    };
     const devices=panel('Planşetin giriş ayarları',
       element('p','Aktiv üsul · Əməkdaş seçimi və şəxsi şifrə'),cameraCheck(),form('',[
       field('name','Cihazın adı'),
     ],async v=>{
-      const device_secret=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');
+      const device_secret=key();
       const device=await rpc('create_kiosk',{branch,device_name:v.name,device_secret});
-      const url=new URL('./?kiosk=1',location.href);
-      url.hash='pair='+device+'.'+device_secret;
-      const link=element('a','Planşetdə açılacaq qoşulma keçidi');
-      link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
-      const input=field('pair_url','Planşetə göndəriləcək keçid','url');
-      input.querySelector('input').value=url.href;input.querySelector('input').readOnly=true;
-      devices.append(panel('Cihaz qoşulma keçidi',input,link));
-      notice.textContent='Keçidi planşetdə açın və saxlayın. Bu açar yalnız indi göstərilir.';
+      await render();
+      showLink(device,device_secret);
     },'Qoşulma keçidi yarat'));
-    for (const item of data.devices.filter(d=>d.branch_id===branch)) {
-      devices.append(element('p',item.name+' · '+(item.active?'Aktiv':'Deaktiv')));
-      if (item.active) {
-        const timeout=field('minutes','Fəaliyyətsizlikdən sonra kilid','select',[1,2,3,4,5].map(n=>[n,n+' dəqiqə']));
-        timeout.querySelector('select').value=String(item.idle_minutes||2);
-        devices.append(form('',[timeout],async v=>{
-          await rpc('set_kiosk_idle_minutes',{device:item.id,minutes:Number(v.minutes)});
-          await refresh('Kilid vaxtı saxlandı');
-        },'Müddəti saxla'),button(item.name+' cihazını deaktiv et',async()=>{
-        if (!await askConfirmation('Bu planşetin giriş bağlantısı bağlansın?')) return;
-        await rpc('disable_kiosk',{device:item.id});await refresh('Cihaz deaktiv edildi');
-      },'secondary'));
-      }
+    for (const item of data.devices.filter(d=>d.branch_id===branch&&!d.archived_at)) {
+      const manage=(operation,values={})=>rpc('manage_kiosk',{device:item.id,operation,...values});
+      const row=panel('',personRow(item.name,'Kilid · '+(item.idle_minutes||2)+' dəqiqə',statusBadge(item.active),false));
+      const timeout=field('minutes','Fəaliyyətsizlikdən sonra kilid','select',[1,2,3,4,5].map(n=>[n,n+' dəqiqə']));
+      timeout.querySelector('select').value=String(item.idle_minutes||2);
+      if (item.active) row.append(form('',[timeout],async v=>{
+        await rpc('set_kiosk_idle_minutes',{device:item.id,minutes:Number(v.minutes)});
+        await refresh('Kilid vaxtı saxlandı');
+      },'Müddəti saxla'));
+      row.append(actions(button('Keçidi göstər',async()=>{
+        const secret=await manage('copy');
+        if (secret) {showLink(item.id,secret);return;}
+        if (!await askConfirmation('Köhnə keçidi bərpa etmək üçün yeni açar yaradılmalıdır. Planşeti yeni keçidlə yenidən qoşun.')) return;
+        showLink(item.id,await manage('rotate',{new_secret:key()}));
+      },'secondary'),button('Adı dəyiş',()=>openDialog('Cihazın adını dəyiş',form('',[
+        prefillInput(field('name','Cihazın adı'),item.name),
+      ],async v=>{await manage('rename',{device_name:v.name});await refresh();})),'secondary'),
+      button(item.active?'Deaktiv et':'Aktiv et',async()=>{
+        await manage('status',{enabled:!item.active});await refresh();
+      },item.active?'secondary':''),
+      button('Sil',async()=>{
+        if (!await askConfirmation('Bu cihaz və qoşulma açarı ləğv edilsin?')) return;
+        await manage('archive');await refresh('Cihaz silindi');
+      },'danger')));
+      devices.append(row);
     }
     section('Ortaq planşetlər',devices);
   }
@@ -1167,27 +1263,39 @@ function setup(data) {
     for (const item of data.jobTitles.filter(x=>x.active&&x.company_id===company)) {
       list.append(new Option(item.name,item.name));
     }
+    for (const name of ['Satıcı','Kassir','Baş kassir','Anbardar','Mal qəbul edən','Şöbə rəhbəri','Nəzarətçi']) {
+      if (![...list.options].some(option=>option.value===name)) list.append(new Option(name,name));
+    }
     control.querySelector('input').setAttribute('list',list.id);
     control.append(list);
     return control;
   };
   if (activeDepartments.length && !canManage) {
-    departmentPanel.append(table(['Şöbə'],activeDepartments.map(d=>[d.name])));
+    departmentPanel.append(table(['Şöbə','Qrup'],activeDepartments.map(d=>[d.name,departmentGroups[d.group_key]||departmentGroups.general])));
   } else if (!activeDepartments.length) departmentPanel.append(element('p','Bu filialda şöbə yaradılmayıb.'));
   if (canManage) {
-    departmentPanel.append(form('Yeni şöbə',[field('name','Şöbə adı')],async v=>{
+    departmentPanel.append(form('Yeni şöbə',[field('name','Şöbə adı'),field('group_key','Qrup','select',translated(departmentGroups))],async v=>{
       await add('departments',{...v,branch_id:branch}); await refresh();
     }));
-    for (const d of activeDepartments) {
+    for (const [key,caption] of translated(departmentGroups)) {
+      const groupDepartments=activeDepartments.filter(d=>(d.group_key||'general')===key);
+      if (!groupDepartments.length) continue;
+      const group=panel(caption);
+      for (const d of groupDepartments) {
       const edit=element('details',null,'setup-disclosure');
-      edit.append(element('summary',d.name),
-        form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
-          await rpc('change_department',{department:d.id,new_name:v.name}); await refresh();
-        },'Adı saxla'),button('Şöbəni sil',async()=>{
-          if (!await askConfirmation(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
-          await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
-        },'secondary'));
-      departmentPanel.append(edit);
+      const rename=form('',[prefill(field('name','Şöbənin adı'),d.name)],async v=>{
+        await rpc('edit_grouped_department',{department:d.id,new_name:v.name,new_group:v.group}); await refresh();
+      },'Adı saxla');
+      const category=prefill(field('group','Qrup','select',translated(departmentGroups)),d.group_key||'general');
+      rename.insertBefore(category,rename.querySelector('[type=submit]'));
+      rename.append(button('Şöbəni sil',async()=>{
+        if (!await askConfirmation(d.name+' şöbəsini siyahıdan silmək istəyirsiniz?')) return;
+        await rpc('change_department',{department:d.id}); await refresh('Şöbə silindi');
+      },'danger'));
+      edit.append(element('summary',d.name),rename);
+        group.append(edit);
+      }
+      departmentPanel.append(group);
     }
   }
   section('Şöbələr',departmentPanel);
@@ -1195,7 +1303,7 @@ function setup(data) {
   const roles = translated(title).filter(([key])=>[
     ...(owner?['branch_admin']:[]),'manager','shift_lead','worker',
   ].includes(key));
-  const departmentOptions = options(activeDepartments);
+  const departmentOptions = activeDepartments.map(d=>[d.id,d.name,departmentGroups[d.group_key]||departmentGroups.general]);
   const staff = panel('Filial heyəti');
   const staffProfile=panel('Əməkdaş profili');
   const manageable = canManage?branchMembers.filter(m=>!data.own.includes(m.id) && roles.some(([role])=>role===m.access_role)):[];
@@ -1214,9 +1322,13 @@ function setup(data) {
   for (const active of [true,false]) {
     const rows=branchMembers.filter(m=>m.active===active&&labelMember(m).toLocaleLowerCase('az').includes(query));
     roster.append(element('h3',(active?'Aktiv':'Deaktiv')+' · '+rows.length));
-    if (rows.length) roster.append(table(['Ad və soyad','Səlahiyyət','Şöbə'],rows.map(m=>[
-      personButton(m,async()=>{state.staffMember=m.id;await render();}),title[m.access_role],byId(departments,m.department_id)?.name,
-    ])));
+    if (rows.length) {
+      const list=table(['Ad və soyad','Səlahiyyət','Şöbə'],rows.map(m=>[
+        personButton(m,async()=>{state.staffMember=m.id;await render();}),title[m.access_role],byId(departments,m.department_id)?.name,
+      ]));
+      if (!active) list.classList.add('inactive-roster');
+      roster.append(list);
+    }
   }
   };
   staffSearch.querySelector('input').addEventListener('input',renderRoster);
@@ -1252,14 +1364,24 @@ function setup(data) {
       },'secondary'));
     }
   }
-  if (canManage && data.reasons.length) {
+  if (data.reasons.length) {
     const reasonList=panel('Mövcud səbəblər');
-    for (const reason of data.reasons) {
-      reasonList.append(form('',[prefill(field('label',categories[reason.category]),reason.label)],
-        async v=>{ await result(client.from('reasons').update({label:v.label}).eq('id',reason.id)); await refresh(); },
-        'Dəyişikliyi saxla'),button(reason.label+' · '+(reason.active?'Deaktiv et':'Aktiv et'),async()=>{
-        await result(client.from('reasons').update({active:!reason.active}).eq('id',reason.id)); await refresh();
-      },'secondary'));
+    for (const [category,caption] of translated(categories)) {
+      const entries=data.reasons.filter(r=>r.category===category);
+      if (!entries.length) continue;
+      const group=disclosure(caption+' · '+entries.length);
+      for (const reason of entries) {
+        const row=personRow(reason.label,'',statusBadge(reason.active),false);
+        group.append(row);
+        if (!canManage) continue;
+        const edit=form('',[prefill(field('label','Səbəbin mətni'),reason.label)],
+          async v=>{await result(client.from('reasons').update({label:v.label}).eq('id',reason.id));await refresh();},'Saxla');
+        edit.append(button(reason.active?'Deaktiv et':'Aktiv et',async()=>{
+          await result(client.from('reasons').update({active:!reason.active}).eq('id',reason.id));await refresh();
+        },reason.active?'danger':'secondary'));
+        group.append(edit);
+      }
+      reasonList.append(group);
     }
     section('Hazır səbəblər',reasonList);
   }
@@ -1755,7 +1877,8 @@ async function render() {
       try { await render(); } catch(error) { notice.textContent=error.message; }
     };
     pageHead.append(branchPicker);
-  } else if (!platform && branch) pageIntro.append(element('p',byId(branches,branch).name,'subheading'));
+  }
+  showBranchBrand(platform?null:byId(branches,branch));
   const data={platform,companies,branches,members,jobTitles,subscriptions,devices,own,branch,manager,reasons,departments,templates};
   if (platform) {
     data.contracts=await read('service_contracts');

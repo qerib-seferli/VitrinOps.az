@@ -37,30 +37,30 @@ export const presets = [
 ];
 
 presets.push(
-  {name:'Kiçik mağaza · Gündəlik açılış',steps:[
+  {name:'Gündəlik açılış',steps:[
     ['Mağazanı işə hazırla','İşıqlar, vitrin və kassa hazırdır',10,'Satıcı'],
     ['Qiymətləri yoxla','Etiketlər məhsula uyğundur',10,'Satıcı',[0]],
   ]},
-  {name:'Kiçik mağaza · Günsonu',steps:[
+  {name:'Günsonu',steps:[
     ['Vitrini yığışdır','Məhsullar saxlanma qaydasına uyğun yerləşdirilib',12,'Satıcı'],
     ['Kassanı yoxla','Günsonu yekunu qeydə alınıb',10,'Kassir',[0]],
   ]},
-  {name:'Orta mağaza · Təzə məhsul qəbulu',steps:[
+  {name:'Təzə məhsul qəbulu',steps:[
     ['Miqdar və keyfiyyəti yoxla','Miqdar qaiməyə uyğundur, zədə qeyd edilib',12,'Mal qəbul edən',[],'Anbardar'],
     ['Soyuq saxlanmanı təşkil et','Temperatur və tarix etiketləri yoxlanıb',10,'Anbardar',[0]],
     ['Vitrini doldur','Əvvəl daxil olan məhsul öndədir',15,'Satıcı',[1]],
   ]},
-  {name:'Orta mağaza · Stok dəqiqləşdirməsi',steps:[
+  {name:'Stok dəqiqləşdirməsi',steps:[
     ['Seçilmiş malları say','Faktiki miqdar yazılıb',20,'Anbardar'],
     ['Fərqi yoxla','Sayım fərqi yenidən yoxlanıb',10,'Mağaza müdiri',[0]],
   ]},
-  {name:'Böyük mağaza · Şöbələr üzrə açılış',steps:[
+  {name:'Şöbələr üzrə açılış',steps:[
     ['Təhlükəsizlik və avadanlığı yoxla','Giriş və avadanlıq qaydasındadır',15,'Növbə administratoru'],
     ['Kassa hazırlığını təsdiqlə','Kassa və terminal hazırdır',10,'Kassir',[0]],
     ['Məhsul hazır olmasını yoxla','Vitrin və qiymətlər yoxlanıb',20,'Şöbə məsulu',[0]],
     ['Açılışı yekunlaşdır','Hazırlıq yoxlamaları tamamlanıb',8,'Mağaza müdiri',[1,2]],
   ]},
-  {name:'Böyük mağaza · Uyğunsuzluğun araşdırılması',steps:[
+  {name:'Uyğunsuzluğun araşdırılması',steps:[
     ['Məhsulu ayır və qeydə al','Uyğunsuz partiya satışdan ayrılıb',10,'Şöbə məsulu'],
     ['Qaimə və qalığı yoxla','Sənədlər partiya ilə tutuşdurulub',20,'Anbardar',[0]],
     ['Qərarı qeyd et','Cavabdeh və növbəti əməliyyat müəyyən edilib',10,'Mağaza müdiri',[1]],
