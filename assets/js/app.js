@@ -278,7 +278,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
     if (!dialog.open) return;
     status.textContent='Kameraya düz baxın. Kadrda yalnız sizin üzünüz görünsün.';
     let submitting=false;
-    const confirm=button(mode==='login'?'Üzümü təsdiqlə':'Nümunəni saxla',async()=>{
+    const confirm=button(mode==='login'?'Üzümü təsdiqlə':'Qeydiyyata başla',async()=>{
       if (submitting || !dialog.open || video.readyState<2) return;
       submitting=true;
       confirm.disabled=true;
@@ -288,11 +288,34 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
         const scale=Math.min(1,480/Math.max(video.videoWidth,video.videoHeight));
         canvas.width=Math.round(video.videoWidth*scale);
         canvas.height=Math.round(video.videoHeight*scale);
-        canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
-        const frame=canvas.toDataURL('image/jpeg',0.76).split(',')[1];
+        const context=canvas.getContext('2d');
+        const captureFrame=quality=>{
+          context.drawImage(video,0,0,canvas.width,canvas.height);
+          return canvas.toDataURL('image/jpeg',quality).split(',')[1];
+        };
+        const frame=captureFrame(0.76);
+        const payload={frame};
+        if (mode==='enroll') {
+          payload.blink_frames=[];
+          const blinkAt=performance.now()+650;
+          status.textContent='Kameraya düz baxın…';
+          for (let index=0;index<20;index++) {
+            if (!dialog.open || signal.aborted) return;
+            if (performance.now()>=blinkAt) status.textContent='İndi bir dəfə gözünüzü qırpın.';
+            if (index%2===0) payload.blink_frames.push(captureFrame(0.48));
+            else if (performance.now()>=blinkAt) payload.blink_frames.push(captureFrame(0.48));
+            await new Promise(resolve=>setTimeout(resolve,65));
+          }
+          // Allow time to reopen both eyes after the prompt.
+          for (let index=0;index<3;index++) {
+            if (!dialog.open || signal.aborted) return;
+            payload.blink_frames.push(captureFrame(0.48));
+            await new Promise(resolve=>setTimeout(resolve,90));
+          }
+        }
         stop();
         status.textContent='Üz yoxlanılır…';
-        const verified=await kioskFace({...target,...credentials,action:'finish',challenge:attempt.challenge,frame},signal);
+        const verified=await kioskFace({...target,...credentials,action:'finish',challenge:attempt.challenge,...payload},signal);
         if (!dialog.open) return;
         if (mode==='enroll') {
           dialog.close();
