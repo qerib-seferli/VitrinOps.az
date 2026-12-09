@@ -316,15 +316,20 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
         const payload={frame:frontFrame||captureFrame(0.76)};
         if (enrollment) {
           payload.blink_frames=[];
-          status.textContent='2/2 · Hazır olun. Kameraya düz baxın…';
-          await new Promise(resolve=>setTimeout(resolve,1100));
-          for (let index=0;index<23;index++) {
+          status.textContent='2/2 · Hazır olun. Başınızı çərçivədə sabit saxlayın…';
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          for (const instruction of [
+            'İndi hər iki gözünüzü yumun və növbəti göstərişə qədər bağlı saxlayın.',
+            'İndi gözlərinizi açın və kameraya baxın.',
+          ]) {
             if (!dialog.open || signal.aborted) return;
-            if (index%7===0) {
-              status.textContent='2/2 · İndi gözünüzü bir dəfə qırpın və yenidən açın. '+Math.ceil((23-index)*0.13)+' saniyə';
+            status.textContent='2/2 · '+instruction;
+            await new Promise(resolve=>setTimeout(resolve,600));
+            for (let index=0;index<8;index++) {
+              if (!dialog.open || signal.aborted) return;
+              payload.blink_frames.push(captureFrame(0.60));
+              await new Promise(resolve=>setTimeout(resolve,125));
             }
-            payload.blink_frames.push(captureFrame(0.42));
-            await new Promise(resolve=>setTimeout(resolve,130));
           }
         }
         if (!enrollment) stop();

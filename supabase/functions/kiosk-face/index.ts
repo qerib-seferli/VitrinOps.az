@@ -5057,8 +5057,7 @@ if (i==="enroll" && I!==undefined) {
   if (preview.status!=="ok") return Rt({code:"face_rejected",details:enrollmentFrameFeedback(preview.status)},401);
 }
 let sA=crypto.randomUUID();return await B("register",{challenge:sA,mode:i}),Rt({challenge:sA})}let F=await B("consume",{challenge:o}),G;try{if(typeof I!="string"||I.length>13e4)throw new Error("Frame");if(G=nq.default.decode(yd(I),{useTArray:!0,maxResolutionInMP:1,maxMemoryUsageInMB:16}),Math.max(G.width,G.height)>640)throw new Error("Frame")}catch{return Rt({message:"Kamera kadr\u0131 oxunmad\u0131."},400)}const blinkFrames=F.mode==="enroll" ? A.blink_frames : null;
-if (F.mode==="enroll" && (!Array.isArray(blinkFrames) || blinkFrames.length < 4 ||
-    blinkFrames.length > 23 || !blinkFrames.every(frame => typeof frame === "string" && frame.length <= 55_000))) {
+if (F.mode==="enroll" && (!Array.isArray(blinkFrames) || blinkFrames.length !== 16 || !blinkFrames.every(frame => typeof frame === "string" && frame.length <= 55_000))) {
   return Rt({message:"Göz qırpma kadrları alınmadı. Səhifəni yeniləyib yenidən cəhd edin."},400);
 }
 let Q=await PW(G,blinkFrames),q=Q.descriptor;if(Q.status!=="ok"||q?.length!==128||!q.every(Number.isFinite))return Rt({
@@ -6232,7 +6231,7 @@ function enrollmentFrameFeedback(status) {
     case "eyes-closed":
       return "İlk kadrda gözlərinizi açıq saxlayıb kameraya düz baxın.";
     case "blink":
-      return "Göz qırpma qeydə alınmadı. Kameraya düz baxın və göstəriş görünəndə hər iki gözünüzü bir dəfə qırpın.";
+      return "Gözlərin yumulan və açılan kadrları təsdiqlənmədi. Başınızı çərçivədə sabit saxlayıb ekrandakı iki göstərişi izləyin.";
     default:
       return "Üz nümunəsi emal edilmədi. Üzünüzü tam göstərib yenidən çəkin.";
   }
@@ -6249,8 +6248,9 @@ async function verifyEnrollmentBlink(front, box, baseline, frames) {
   const open = ratios(baseline);
   if (!open.every(value => Number.isFinite(value) && value >= 0.15)) return false;
   const stablePoints = [0, 8, 16, 27, 30, 48, 54];
-  let closed = false;
-  for (const encoded of frames) {
+  const closed = [];
+  let reopened = 0;
+  for (const [index, encoded] of frames.entries()) {
     let image;
     try {
       image = nq.default.decode(yd(encoded), {useTArray:true,maxResolutionInMP:1,maxMemoryUsageInMB:16});
@@ -6278,13 +6278,17 @@ async function verifyEnrollmentBlink(front, box, baseline, frames) {
       const original = baseline.positions[index];
       return Math.hypot(current.x-original.x,current.y-original.y) <= box.width*0.15;
     });
-    if (!stable) {
-      closed=false;
+    if (!stable) continue;
+    const relative=ratios(marks).map((value,index)=>value/open[index]);
+    if (!relative.every(Number.isFinite)) continue;
+    if (index < 8) {
+      if (relative.every(value=>value<=0.85)) closed.push(relative);
       continue;
     }
-    const relative=ratios(marks).map((value,index)=>value/open[index]);
-    if (closed && relative.every(value=>Number.isFinite(value) && value>=0.86)) return true;
-    if (relative.every(value=>Number.isFinite(value) && value<=0.74)) closed=true;
+    if (closed.length < 2) return false;
+    if (closed.filter(sample=>relative.every((value,eye)=>
+      value>=0.82 && value-sample[eye]>=0.13
+    )).length>=2 && ++reopened>=2) return true;
   }
   return false;
 }
