@@ -323,3 +323,14 @@ select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient
   padding: 14px;
   margin: 0 0 16px;
 }
+
+.action-group.kiosk-device-actions {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: .25rem;
+  scroll-padding-inline: .25rem;
+}
+.kiosk-device-actions > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}

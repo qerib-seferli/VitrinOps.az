@@ -40,18 +40,35 @@ export async function signInKiosk(values) {
 }
 
 export async function kioskFace(values, signal) {
-  const response = await fetch(project + '/functions/v1/kiosk-face', {
-    method: 'POST', cache: 'no-store', signal,
-    headers: { 'Content-Type': 'application/json', apikey: key },
-    body: JSON.stringify(values),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.message || 'Üz yoxlaması baş tutmadı.');
-    error.code = data.code;
+  const request=new AbortController();
+  const cancel=()=>request.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
+  let timedOut=false;
+  const timeout=setTimeout(()=>{
+    timedOut=true;
+    cancel();
+  },values.action==='finish'?25000:15000);
+  try {
+    const response=await fetch(project + '/functions/v1/kiosk-face', {
+      method:'POST', cache:'no-store', signal:request.signal,
+      headers:{'Content-Type':'application/json',apikey:key},
+      body:JSON.stringify(values),
+    });
+    const data=await response.json().catch(()=>null);
+    if (!response.ok || !data) {
+      const error=new Error(data?.message || 'Üz yoxlaması baş tutmadı. Yenidən cəhd edin.');
+      error.code=data?.code;
+      throw error;
+    }
+    return data;
+  } catch (error) {
+    if (timedOut) throw new Error('Üz yoxlaması serverindən vaxtında cavab gəlmədi. Yenidən cəhd edin.');
     throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort',cancel);
   }
-  return data;
 }
 
 async function scale(image, edge, quality) {
