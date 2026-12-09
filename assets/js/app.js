@@ -221,7 +221,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
   video.playsInline=true;
   video.className='face-camera-preview';
   video.hidden=true;
-  const status=element('p',enrollment?'Qeydiyyat kodu yoxlanılır…':'Giriş hazırlanır…');
+  const status=element('p','Kamera hazırlanır…');
   status.setAttribute('role','status');
   const preview=element('div',null,'face-preview-wrap');
   const guide=element('div',null,'face-position-guide');
@@ -282,10 +282,9 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
       clearTimeout(timer);
     }
     if (!dialog.open) return;
-    status.textContent=enrollment?'1/2 · Üzünüzü çərçivəyə yerləşdirin və gözlərinizi açıq saxlayın.':'Kameraya düz baxın. Kadrda yalnız sizin üzünüz görünsün.';
+    status.textContent=enrollment?'Üzünüzü çərçivəyə yerləşdirin və kameraya düz baxın.':'Kameraya düz baxın. Kadrda yalnız sizin üzünüz görünsün.';
     let submitting=false;
-    let frontFrame;
-    const confirm=button(mode==='login'?'Üzümü təsdiqlə':'Üzümü yoxla',async()=>{
+    const confirm=button(mode==='login'?'Üzümü təsdiqlə':'Üz nümunəsini saxla',async()=>{
       if (submitting || !dialog.open || video.readyState<2) return;
       submitting=true;
       confirm.disabled=true;
@@ -300,46 +299,19 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
           context.drawImage(video,0,0,canvas.width,canvas.height);
           return canvas.toDataURL('image/jpeg',quality).split(',')[1];
         };
-        if (enrollment && !frontFrame) {
-          const frame=captureFrame(0.76);
-          status.textContent='1/2 · Qarşıdan çəkilən üz yoxlanılır…';
-          attempt=await kioskFace({...target,...credentials,action:'start',mode,frame},signal);
-          if (!dialog.open) return;
-          frontFrame=frame;
-          guide.classList.add('face-position-ready');
-          status.textContent='Üz kadrı qəbul edildi. 2/2 · Hazır olanda göz qırpma yoxlamasını başlat.';
-          confirm.textContent='Göz qırpma yoxlamasını başlat';
-          submitting=false;
-          confirm.disabled=false;
-          return;
-        }
-        const payload={frame:frontFrame||captureFrame(0.76)};
+        const payload={frame:captureFrame(0.76)};
         if (enrollment) {
-          payload.blink_frames=[];
-          status.textContent='2/2 · Hazır olun. Başınızı çərçivədə sabit saxlayın…';
-          await new Promise(resolve=>setTimeout(resolve,1000));
-          for (const instruction of [
-            'İndi hər iki gözünüzü yumun və növbəti göstərişə qədər bağlı saxlayın.',
-            'İndi gözlərinizi açın və kameraya baxın.',
-          ]) {
-            if (!dialog.open || signal.aborted) return;
-            status.textContent='2/2 · '+instruction;
-            await new Promise(resolve=>setTimeout(resolve,600));
-            for (let index=0;index<8;index++) {
-              if (!dialog.open || signal.aborted) return;
-              payload.blink_frames.push(captureFrame(0.60));
-              await new Promise(resolve=>setTimeout(resolve,125));
-            }
-          }
-        }
-        if (!enrollment) stop();
-        status.textContent=enrollment?'2/2 · Göz qırpma yoxlanılır və nümunə saxlanılır…':'Üz yoxlanılır…';
+          status.textContent='Qeydiyyat kodu yoxlanılır…';
+          attempt=await kioskFace({...target,...credentials,action:'start',mode},signal);
+          if (!dialog.open) return;
+        } else stop();
+        status.textContent=enrollment?'Üz nümunəsi yoxlanılır və saxlanılır…':'Üz yoxlanılır…';
         const verified=await kioskFace({...target,...credentials,action:'finish',challenge:attempt.challenge,...payload},signal);
         if (!dialog.open) return;
         if (enrollment) {
           stop();
           preview.hidden=true;
-          status.textContent='Göz qırpma təsdiqləndi. Üz nümunəsi uğurla saxlanıldı.';
+          status.textContent='Üz nümunəsi uğurla saxlanıldı.';
           confirm.replaceWith(button('Ad seçiminə qayıt',()=>dialog.close()));
           return;
         }
@@ -355,10 +327,8 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
       } catch (error) {
         dialog.querySelector('.dialog-close').disabled=false;
         if (enrollment && error.code==='face_rejected' && dialog.open) {
-          frontFrame=null;
-          guide.classList.remove('face-position-ready');
           status.textContent=error.details||'Üz nümunəsi saxlanmadı. Yenidən cəhd edin.';
-          confirm.textContent='Üzümü yenidən yoxla';
+          confirm.textContent='Yenidən çək və saxla';
           submitting=false;
           return;
         }
