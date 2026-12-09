@@ -367,3 +367,21 @@ select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient
   border-radius: 12px;
   transform: scaleX(-1);
 }
+
+.face-preview-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.face-position-guide {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: min(54%, 280px);
+  height: 82%;
+  transform: translate(-50%, -50%);
+  border: 3px solid #fff;
+  border-radius: 48%;
+  box-shadow: 0 0 0 1px #162723, 0 0 0 500px rgb(0 0 0 / 15%);
+  pointer-events: none;
+}
+.face-position-ready { border-color: #83f2b3; }
