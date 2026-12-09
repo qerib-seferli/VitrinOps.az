@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="az">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>VitrinOps · Kamera sınağı</title>
+  <link rel="stylesheet" href="./assets/css/app.css">
+  <script type="module" src="./assets/js/face-camera-pilot.js"></script>
+</head>
+<body>
+  <header><img src="./assets/brand/VitrinOps-Logo-1200x300px.png" alt="VitrinOps"></header>
+  <main style="max-width:720px;margin:auto">
+    <h1>Kamera sınağı</h1>
+    <p>Yalnız razılıq verən iştirakçılarla sına. Kamera kadrları Supabase-də emal olunur. Sınaq işçi hesabına giriş vermir.</p>
+    <section class="panel">
+      <label>Sınaq açarı <input id="key" type="password" autocomplete="off"></label>
+      <div class="action-group">
+        <button id="start" type="button">Kameranı aç</button>
+        <button id="stop" type="button" class="secondary" disabled>Kameranı bağla</button>
+      </div>
+      <video id="camera" style="width:100%;max-height:48vh;border-radius:12px;background:#172824" autoplay muted playsinline hidden></video>
+      <div class="action-group">
+        <button id="reference" type="button" disabled>Nümunəni çək</button>
+        <button id="compare" type="button" disabled>Üzü müqayisə et</button>
+        <button id="clear" type="button" class="secondary" disabled>Nümunəni sil</button>
+      </div>
+      <p id="status" role="status" aria-live="polite">Kamera bağlıdır.</p>
+      <p>Canlılıq yoxlaması bu versiyada ölçülmür. Foto və video üçün çıxan üz uyğunluğu nəticəsi canlılıq təsdiqi vermir.</p>
+    </section>
+  </main>
+</body>
+</html>
