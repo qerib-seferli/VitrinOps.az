@@ -39,6 +39,21 @@ export async function signInKiosk(values) {
   }));
 }
 
+export async function kioskFace(values, signal) {
+  const response = await fetch(project + '/functions/v1/kiosk-face', {
+    method: 'POST', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json', apikey: key },
+    body: JSON.stringify(values),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.message || 'Üz yoxlaması baş tutmadı.');
+    error.code = data.code;
+    throw error;
+  }
+  return data;
+}
+
 async function scale(image, edge, quality) {
   const canvas = document.createElement('canvas');
   const ratio = Math.min(1, edge / Math.max(image.width, image.height));

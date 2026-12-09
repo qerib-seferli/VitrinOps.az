@@ -1,6 +1,6 @@
 import { addIcon, icon } from './ui.js?v=14';
 import { presets } from './work-presets.js?v=14';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, signInKiosk } from './api.js?v=14';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=17';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
@@ -177,6 +177,107 @@ if (kiosk && location.hash.startsWith('#pair=')) {
     catch { /* Browser blocks device storage. The usual sign-in stays available. */ }
   }
 }
+async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
+  const view=element('div',null,'face-scan');
+  if (dialog) dialog.lastElementChild.replaceWith(view);
+  else dialog=openDialog('Üzlə giriş',view);
+  const controller=new AbortController();
+  const {signal}=controller;
+  let stream, timer;
+  const stop=()=>stream?.getTracks().forEach(track=>track.stop());
+  dialog.addEventListener('close',()=>{
+    controller.abort();
+    clearTimeout(timer);
+    stop();
+  },{once:true});
+  const video=element('video');
+  video.muted=true;
+  video.playsInline=true;
+  video.style.cssText='display:block;width:100%;max-height:46vh;background:#162723;border-radius:12px;transform:scaleX(-1)';
+  const status=element('p','Kamera hazırlanır…');
+  status.setAttribute('role','status');
+  view.append(video,status);
+
+  function showFailure(error) {
+    stop();
+    if (signal.aborted || !dialog.open) return;
+    const message=error.code==='face_mismatch'
+      ? 'Üz seçilmiş hesaba uyğun gəlmədi. Zəhmət olmasa, yalnız öz hesabınıza daxil olun.'
+      : error.message;
+    const warning=element('p',message,'face-login-warning');
+    warning.setAttribute('role','alert');
+    view.replaceChildren(warning,button('Ad seçiminə qayıt',()=>dialog.close(),'secondary'));
+    if (mode==='login') timer=setTimeout(()=>dialog.close(),4200);
+  }
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Kamera bu cihazda əlçatan deyil.');
+    const attempt=await kioskFace({...target,...credentials,action:'start',mode},signal);
+    if (!dialog.open) return;
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640}},audio:false});
+    if (!dialog.open) return stop();
+    video.srcObject=stream;
+    await video.play();
+    if (!dialog.open) return;
+    status.textContent='Kameraya düz baxın. Kadrda yalnız sizin üzünüz görünsün.';
+    let submitting=false;
+    const confirm=button(mode==='login'?'Üzümü təsdiqlə':'Nümunəni saxla',async()=>{
+      if (submitting || !dialog.open || video.readyState<2) return;
+      submitting=true;
+      confirm.disabled=true;
+      clearTimeout(timer);
+      try {
+        const canvas=element('canvas');
+        const scale=Math.min(1,480/Math.max(video.videoWidth,video.videoHeight));
+        canvas.width=Math.round(video.videoWidth*scale);
+        canvas.height=Math.round(video.videoHeight*scale);
+        canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+        const frame=canvas.toDataURL('image/jpeg',0.76).split(',')[1];
+        stop();
+        status.textContent='Üz yoxlanılır…';
+        const verified=await kioskFace({...target,...credentials,action:'finish',challenge:attempt.challenge,frame},signal);
+        if (!dialog.open) return;
+        if (mode==='enroll') {
+          dialog.close();
+          notice.textContent='Üz nümunəsi saxlanıldı. Giriş üçün adınızı seçin.';
+          return;
+        }
+        dialog.querySelector('.dialog-close').disabled=true;
+        dialog.addEventListener('cancel',event=>event.preventDefault());
+        const {session}=await result(client.auth.setSession({
+          access_token:verified.access_token,refresh_token:verified.refresh_token,
+        }));
+        dialog.close();
+        state.session=session;
+        state.deadline=Date.now()+idleMs;
+        await go('today');
+      } catch (error) {
+        dialog.querySelector('.dialog-close').disabled=false;
+        showFailure(error);
+      }
+    });
+    view.append(confirm);
+    if (mode==='login') timer=setTimeout(()=>confirm.click(),1800);
+  } catch (error) {
+    showFailure(error.name==='NotAllowedError'?new Error('Kamera icazəsi verilməyib.'):error);
+  }
+}
+
+async function selectKioskWorker(target,worker) {
+  const status=await kioskFace({...target,action:'status'});
+  if (!status.enabled || !status.configured) throw new Error('Bu planşetdə üzlə giriş hələ aktiv deyil. Filial admininə müraciət edin.');
+  if (status.enrolled) return scanKioskFace(target,'login');
+  const enrollment=form('',[
+    field('code','Birdəfəlik qeydiyyat kodu','password'),
+    field('consent','Ortaq planşetdə giriş üçün üz nümunəmin şifrələnmiş formada saxlanmasına razıyam.','checkbox'),
+  ], values=>{
+    if (values.consent!=='on') throw new Error('Qeydiyyat üçün razılığınızı təsdiqləyin.');
+    return scanKioskFace(target,'enroll',{code:values.code.trim().toLowerCase(),consent:true},dialog);
+  },'Kameranı aç');
+  const dialog=openDialog(worker.full_name+' · Üz qeydiyyatı',enrollment);
+  enrollment.prepend(element('p','İlk qeydiyyat kodunu filial adminindən alın.'));
+}
+
 function kioskPicker(screen,pair) {
   const generation=state.generation;
   const host=panel('Əməkdaş seçin',element('p','Siyahı yüklənir…'));
@@ -193,13 +294,8 @@ function kioskPicker(screen,pair) {
     };
     for (const worker of rows) {
       const item=button(labelMember(worker),async()=>{
-        host.replaceChildren(element('h2','Salam, '+worker.full_name),form('',[
-          field('password','Şəxsi şifrəniz','password'),
-        ],async ({password})=>{
-          const {session}=await signInKiosk({...pair,employee:worker.member_id,password});
-          state.session=session;state.deadline=Date.now()+idleMs;
-          await go('today');
-        },'Daxil ol'),button('Başqa əməkdaş seç',async()=>login(),'secondary'));
+        const target={...pair,employee:worker.member_id};
+        await selectKioskWorker(target,worker);
       },'secondary');
       item.prepend(avatar(null,worker.full_name));
       choices.append(item);
@@ -1247,7 +1343,7 @@ function setup(data) {
       openDialog('Cihaz qoşulma keçidi',body);
     };
     const devices=panel('Planşetin giriş ayarları',
-      element('p','Aktiv üsul · Əməkdaş seçimi və şəxsi şifrə'),cameraCheck(),form('',[
+      element('p','Əməkdaş seçildikdən sonra şəxsi şifrə və ya cihazda aktiv edilmiş üz təsdiqi ilə giriş.'),cameraCheck(),form('',[
       field('name','Cihazın adı'),
     ],async v=>{
       const device_secret=key();
@@ -1265,6 +1361,12 @@ function setup(data) {
         await rpc('set_kiosk_idle_minutes',{device:item.id,minutes:Number(v.minutes)});
         await refresh('Kilid vaxtı saxlandı');
       },'Müddəti saxla'));
+      if (typeof item.face_enabled==='boolean') row.append(actions(
+        element('span',item.face_enabled?'Üzlə giriş aktivdir':'Üzlə giriş söndürülüb','state-tag'),
+        button(item.face_enabled?'Üzlə girişi söndür':'Üzlə girişi aktiv et',async()=>{
+          await rpc('set_kiosk_face_enabled',{device:item.id,enabled:!item.face_enabled});
+          await refresh(item.face_enabled?'Üzlə giriş söndürüldü.':'Üzlə giriş aktiv edildi.');
+        },'secondary')));
       row.append(actions(button('Keçidi göstər',async()=>{
         const secret=await manage('copy');
         if (secret) {showLink(item.id,secret);return;}
@@ -1390,6 +1492,24 @@ function setup(data) {
         async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt Supabase Auth-da dəyişdirildi'); }));
       staffProfile.append(form('Müvəqqəti şifrə təyin et',[field('password','Müvəqqəti şifrə · ən az 12 simvol','password')],
         async v=>{await provision({...v,operation:'reset_password',member}); await refresh('Müvəqqəti şifrə təyin edildi');}));
+      if (selected.access_role==='worker') {
+        staffProfile.append(button('Üz qeydiyyatı üçün kod yarat',async()=>{
+          const code=await rpc('issue_kiosk_face_enrollment',{employee:member});
+          const value=element('input');
+          value.readOnly=true;
+          value.value=code;
+          value.setAttribute('aria-label','Birdəfəlik qeydiyyat kodu');
+          const body=element('div');
+          body.append(element('p','Kodu əməkdaşın iştirakı ilə planşetdə daxil edin. Kod 10 dəqiqə qüvvədədir.'),value);
+          openDialog('Birdəfəlik qeydiyyat kodu',body);
+          value.select();
+        },'secondary'));
+        staffProfile.append(button('Üz qeydiyyatını ləğv et',async()=>{
+          if (!await askConfirmation(selected.full_name+' üçün saxlanmış üz nümunəsi silinsin?')) return;
+          await rpc('revoke_kiosk_face',{employee:member});
+          notice.textContent='Üz qeydiyyatı ləğv edildi.';
+        },'secondary'));
+      }
       staffProfile.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
         await rpc('set_member_active',{member,enabled:!selected.active}); await refresh();
       },'secondary'),button('Əməkdaşı siyahıdan sil',async()=>{

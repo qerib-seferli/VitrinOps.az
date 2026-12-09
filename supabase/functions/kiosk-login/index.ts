@@ -27,13 +27,18 @@ Deno.serve(async request => {
   const target = () => admin.rpc("kiosk_login_target", { device, device_secret, employee }).maybeSingle();
   const { data: member, error } = await target();
   if (error || !member?.email) return respond(invalid, 401);
+  const faceStatus = () => admin.rpc("kiosk_face_status", { device, device_secret, employee });
+  const status = await faceStatus();
+  if (status.error || !status.data || status.data.enabled) return respond(invalid, 401);
   const auth = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, clientOptions);
   const { data, error: loginError } = await auth.auth.signInWithPassword({ email: member.email, password });
   if (loginError || !data.session || data.user?.id !== member.user_id) {
     return respond(invalid, loginError?.status === 429 ? 429 : 401);
   }
   const current = await target();
-  if (current.error || current.data?.user_id !== member.user_id) {
+  const currentStatus = await faceStatus();
+  if (current.error || current.data?.user_id !== member.user_id || currentStatus.error ||
+      !currentStatus.data || currentStatus.data.enabled) {
     await auth.auth.signOut({ scope: "local" });
     return respond(invalid, 401);
   }

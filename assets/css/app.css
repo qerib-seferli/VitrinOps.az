@@ -314,3 +314,12 @@ select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient
 .platform-branch-card .workspace-row {border:0}
 .platform-branch-card .action-group {margin-top:.25rem}
 .platform-workspace .company-choice.selected {background:#e5f5ed;padding-inline:.45rem;border-radius:6px}
+
+.face-login-warning {
+  background: #fff3df;
+  color: #733d09;
+  border: 1px solid #e4b774;
+  border-radius: 12px;
+  padding: 14px;
+  margin: 0 0 16px;
+}
