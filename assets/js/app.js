@@ -1,6 +1,6 @@
 import { addIcon, icon } from './ui.js?v=14';
 import { presets } from './work-presets.js?v=14';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=18';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=19';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
@@ -187,7 +187,7 @@ async function showFaceEnrollmentCode(worker) {
   input.autocomplete='off';
   const copied=element('p');
   copied.setAttribute('role','status');
-  const content=element('div');
+  const content=element('div',null,'face-code-dialog');
   content.append(element('p','Kod 10 dəqiqə qüvvədədir və bir dəfə istifadə olunur.'),label,
     button('Kodu kopyala',async()=>{
       try {
@@ -219,7 +219,8 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
   const video=element('video');
   video.muted=true;
   video.playsInline=true;
-  video.style.cssText='display:block;width:100%;max-height:46vh;background:#162723;border-radius:12px;transform:scaleX(-1)';
+  video.className='face-camera-preview';
+  video.hidden=true;
   const status=element('p',enrollment?'Qeydiyyat kodu yoxlanılır…':'Giriş hazırlanır…');
   status.setAttribute('role','status');
   view.append(video,status);
@@ -227,7 +228,9 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
   function showFailure(error) {
     stop();
     if (signal.aborted || !dialog.open) return;
-    const message=error.code==='face_mismatch'
+    const message=enrollment && error.code==='face_rejected'
+      ? (error.details || 'Üz nümunəsi saxlanmadı. Üzünüzü işıqlandırın, kameraya yaxınlaşıb düz baxın və yenidən cəhd edin.')
+      : error.code==='face_mismatch'
       ? 'Üz seçilmiş hesaba uyğun gəlmədi. Zəhmət olmasa, yalnız öz hesabınıza daxil olun.'
       : error.message;
     const warning=element('p',message,'face-login-warning');
@@ -259,6 +262,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
           }
           stream=camera;
           video.srcObject=stream;
+          video.hidden=false;
           await video.play();
         })(),
         new Promise((_,reject)=>{
@@ -1566,20 +1570,22 @@ function setup(data) {
         async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt Supabase Auth-da dəyişdirildi'); }));
       staffProfile.append(form('Müvəqqəti şifrə təyin et',[field('password','Müvəqqəti şifrə · ən az 12 simvol','password')],
         async v=>{await provision({...v,operation:'reset_password',member}); await refresh('Müvəqqəti şifrə təyin edildi');}));
+      const profileActions=element('div',null,'staff-profile-actions');
       if (selected.access_role==='worker') {
-        if (selected.active) staffProfile.append(button('Üz qeydiyyatı üçün kod yarat',()=>showFaceEnrollmentCode(selected),'secondary'));
-        staffProfile.append(button('Üz qeydiyyatını ləğv et',async()=>{
+        if (selected.active) profileActions.append(button('Üz qeydiyyatı üçün kod yarat',()=>showFaceEnrollmentCode(selected),'secondary'));
+        profileActions.append(button('Üz qeydiyyatını ləğv et',async()=>{
           if (!await askConfirmation(selected.full_name+' üçün saxlanmış üz nümunəsi silinsin?')) return;
           await rpc('revoke_kiosk_face',{employee:member});
           notice.textContent='Üz qeydiyyatı ləğv edildi.';
         },'secondary'));
       }
-      staffProfile.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
+      profileActions.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
         await rpc('set_member_active',{member,enabled:!selected.active}); await refresh();
       },'secondary'),button('Əməkdaşı siyahıdan sil',async()=>{
         if (!await askConfirmation(selected.full_name+' siyahıdan silinsin? Əməliyyat tarixçəsi saxlanacaq.')) return;
         await rpc('archive_member',{member}); state.staffMember=''; await refresh('Əməkdaş silindi');
-      },'secondary'));
+      },'danger'));
+      staffProfile.append(profileActions);
     }
   }
   if (data.reasons.length) {

@@ -59,6 +59,7 @@ export async function kioskFace(values, signal) {
     if (!response.ok || !data) {
       const error=new Error(data?.message || 'Üz yoxlaması baş tutmadı. Yenidən cəhd edin.');
       error.code=data?.code;
+      error.details=data?.details;
       throw error;
     }
     return data;
