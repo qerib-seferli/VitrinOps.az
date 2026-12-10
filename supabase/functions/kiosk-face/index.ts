@@ -6225,13 +6225,16 @@ async function kioskRosterAvatars(admin, device, device_secret) {
       .eq("active", true).is("archived_at", null).not("avatar_path", "is", null);
     if (readError) return Rt({message: "Profil şəkilləri yüklənmədi."}, 503);
     if (!members.length) continue;
-    const {data: images, error: signError} = await admin.storage.from("vo-avatars")
-      .createSignedUrls([...new Set(members.map(member => member.avatar_path))], 300);
-    if (signError) return Rt({message: "Profil şəkilləri yüklənmədi."}, 503);
-    const urls = new Map(images.filter(image => image.signedUrl).map(image => [image.path, image.signedUrl]));
-    for (const member of members) {
-      const url = urls.get(member.avatar_path);
-      if (url) avatars[member.id] = url;
+    const storage = admin.storage.from("vo-avatars");
+    for (let index=0; index<members.length; index+=8) {
+      await Promise.all(members.slice(index,index+8).map(async member => {
+        const {data, error: signError} = await storage.createSignedUrl(member.avatar_path, 300);
+        if (signError || !data?.signedUrl) {
+          console.warn("kiosk avatar signing failed", signError?.statusCode || "missing_url");
+          return;
+        }
+        avatars[member.id] = data.signedUrl;
+      }));
     }
   }
   return Rt({avatars});

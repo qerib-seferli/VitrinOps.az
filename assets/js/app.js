@@ -1,6 +1,6 @@
 import { addIcon, icon } from './ui.js?v=14';
 import { presets } from './work-presets.js?v=14';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=19';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=25';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
