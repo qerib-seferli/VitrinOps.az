@@ -50,7 +50,8 @@ export async function kioskFace(values, signal) {
     cancel();
   },values.action==='finish'?25000:15000);
   try {
-    const response=await fetch(project + '/functions/v1/kiosk-face', {
+    const endpoint=values.action==='avatars'?'kiosk-avatars':'kiosk-face';
+    const response=await fetch(project + '/functions/v1/'+endpoint, {
       method:'POST', cache:'no-store', signal:request.signal,
       headers:{'Content-Type':'application/json',apikey:key},
       body:JSON.stringify(values),
