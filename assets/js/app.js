@@ -202,7 +202,7 @@ async function showFaceEnrollmentCode(worker) {
   openDialog(worker.full_name+' · Üz qeydiyyatı kodu',content);
 }
 
-async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
+async function scanKioskFace(target, mode, credentials = {}, dialog = null, worker = null) {
   const view=element('div',null,'face-scan');
   const enrollment=dialog?.lastElementChild;
   if (enrollment) enrollment.after(view);
@@ -323,6 +323,9 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
         dialog.close();
         state.session=session;
         state.deadline=Date.now()+idleMs;
+        rememberKioskWorker(target.device, target.employee);
+        if (worker?.full_name) speak('Xoş gəlmisiniz, '+worker.full_name+'!');
+
         await go('today');
       } catch (error) {
         dialog.querySelector('.dialog-close').disabled=false;
@@ -345,7 +348,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
 async function selectKioskWorker(target,worker) {
   const status=await kioskFace({...target,action:'status'});
   if (!status.enabled || !status.configured) throw new Error('Bu planşetdə üzlə giriş hələ aktiv deyil. Filial admininə müraciət edin.');
-  if (status.enrolled) return scanKioskFace(target,'login');
+  if (status.enrolled) return scanKioskFace(target,'login',{},null,worker);
   const codeField=field('code','Birdəfəlik qeydiyyat kodu');
   const codeInput=codeField.querySelector('input');
   codeInput.autocomplete='off';
@@ -367,6 +370,19 @@ async function selectKioskWorker(target,worker) {
   enrollment.prepend(element('p','Filial adminindən Ortaq planşetlər bölməsində sizin adınıza yaradılan kodu alın.'));
 }
 
+function recentKioskWorkers(device) {
+  const stored=localPreference('vitrinops:kiosk-recent:'+device);
+  try {
+    const ids=JSON.parse(stored);
+    return Array.isArray(ids)?ids:[];
+  } catch { return []; }
+}
+
+function rememberKioskWorker(device, employee) {
+  const others=recentKioskWorkers(device).filter(id=>id!==employee);
+  localPreference('vitrinops:kiosk-recent:'+device,JSON.stringify([employee,...others].slice(0,30)));
+}
+
 function kioskPicker(screen,pair) {
   const generation=state.generation;
   const host=panel('Əməkdaş seçin',element('p','Siyahı yüklənir…'));
@@ -381,16 +397,30 @@ function kioskPicker(screen,pair) {
       const needle=searchInput.value.trim().toLocaleLowerCase('az');
       for (const item of choices.children) item.hidden=!item.textContent.toLocaleLowerCase('az').includes(needle);
     };
+    const recent=recentKioskWorkers(pair.device);
+    const order=new Map(recent.map((id,index)=>[id,index]));
+    rows.sort((a,b)=>(order.get(a.member_id)??recent.length)-(order.get(b.member_id)??recent.length));
+    const avatars=new Map();
     for (const worker of rows) {
-      const item=button(labelMember(worker),async()=>{
+      const item=button('',async()=>{
         const target={...pair,employee:worker.member_id};
         await selectKioskWorker(target,worker);
       },'secondary');
-      item.prepend(avatar(null,worker.full_name));
+      const picture=avatar(null,worker.full_name);
+      avatars.set(worker.member_id,picture);
+      item.append(picture,element('span',worker.full_name,'kiosk-worker-name'));
       choices.append(item);
     }
     host.replaceChildren(element('h2','Adınızı seçin.'),
       ...(rows.length?[search,choices]:[element('p','Bu filialda aktiv işçi yoxdur.')]));
+    if (rows.length) kioskFace({...pair,action:'avatars'}).then(data=>{
+      if (!choices.isConnected) return;
+      for (const [id,url] of Object.entries(data.avatars||{})) {
+        const picture=avatars.get(id);
+        if (picture && url) loadAvatarImage(picture,url);
+      }
+    }).catch(()=>{});
+
   }).catch(error=>{
     if (generation!==state.generation||!screen.isConnected) return;
     host.replaceChildren(element('p',error.message),button('Yenidən yoxla',async()=>login(),'secondary'));
@@ -400,7 +430,7 @@ function kioskPicker(screen,pair) {
 
 function login() {
   showBranchBrand(null);
-  accountBar.replaceChildren();
+  accountBar.replaceChildren(...(kiosk?[soundButton()]:[]));
   document.body.dataset.mode='login';
   document.body.classList.toggle('kiosk-login',kiosk);
   nav.replaceChildren();
@@ -447,7 +477,6 @@ async function logout() {
   state.session = null;
   accountBar.replaceChildren();
   avatarURLs.clear();
-  sound=false;
   window.speechSynthesis?.cancel();
   warned.clear();
   state.branch = '';
@@ -480,12 +509,14 @@ if (kiosk) {
   document.addEventListener('visibilitychange',()=>{if (!document.hidden) tick();});
 }
 let liveChannel;
+let branchLiveConnected=false;
 let liveKey = '';
 let lastLiveRefresh;
 let pendingLiveUpdate = false;
 function stopLive() {
   clearTimeout(lastLiveRefresh);
   pendingLiveUpdate = false;
+  branchLiveConnected=false;
   if (liveChannel) client.removeChannel(liveChannel).catch(console.error);
   liveChannel = undefined;
   liveKey = '';
@@ -503,7 +534,12 @@ function listenToBranch(branch) {
   liveChannel = client.channel('branch:' + branch)
     .on('postgres_changes', {event:'*',schema:'public',table:'tasks',filter:'branch_id=eq.'+branch},changed)
     .on('postgres_changes', {event:'*',schema:'public',table:'shifts',filter:'branch_id=eq.'+branch},changed)
-    .subscribe();
+    .on('postgres_changes', {event:'INSERT',schema:'public',table:'feedback',filter:'branch_id=eq.'+branch},refreshFeedbackChart)
+    .subscribe(status=>{
+      if (liveKey!==nextKey) return;
+      branchLiveConnected=status==='SUBSCRIBED';
+      if (branchLiveConnected) refreshFeedbackChart();
+    });
 }
 function updateLive() {
   if (!navigator.onLine || !pendingLiveUpdate || !['today','shifts','notifications','results','chain','handoffs','quality'].includes(state.page) || !state.session || document.hidden) return;
@@ -523,7 +559,14 @@ setInterval(()=>{
 },30000);
 
 const warned = new Set();
-let sound = false;
+function localPreference(key,value) {
+  try {
+    if (value!==undefined) localStorage.setItem(key,value);
+    else return localStorage.getItem(key);
+  } catch { /* The preference remains usable for the current page. */ }
+}
+const soundKey='vitrinops:sound:'+(kiosk?'kiosk':'personal');
+let sound=localPreference(soundKey)==='on';
 let audio;
 function kioskDeadline() {
   const expires=Number(state.session?.expires_at)*1000;
@@ -545,6 +588,13 @@ function iconButton(label,shape,action,style='') {
   control.append(icon(shape));
   return control;
 }
+function loadAvatarImage(box,url) {
+  const img=element('img');
+  img.alt='';
+  img.onload=()=>box.replaceChildren(img);
+  img.src=url;
+}
+
 function avatar(member,name=member?.full_name||'') {
   const box=element('span',name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join(''),'workspace-avatar');
   box.setAttribute('aria-hidden','true');
@@ -556,12 +606,7 @@ function avatar(member,name=member?.full_name||'') {
     cached={until:Date.now()+3500000,promise};
     avatarURLs.set(path,cached);
   }
-  cached.promise.then(({signedUrl})=>{
-    const img=element('img');
-    img.alt='';
-    img.onload=()=>box.replaceChildren(img);
-    img.src=signedUrl;
-  }).catch(()=>{if (avatarURLs.get(path)===cached) avatarURLs.delete(path);});
+  cached.promise.then(({signedUrl})=>loadAvatarImage(box,signedUrl)).catch(()=>{if (avatarURLs.get(path)===cached) avatarURLs.delete(path);});
   return box;
 }
 function memberName(member) {
@@ -644,29 +689,55 @@ function showAccount(me,platform) {
   }
   else profile.append(element('span',platform?'Sistem administratoru':state.session.user.email||'Hesab'));
   if (me&&!kiosk) profile.title='Profil şəklini dəyiş';
-  const speaker=iconButton('Səsi aç','muted',async()=>{
-    if (!sound) {
-      const Context=window.AudioContext||window.webkitAudioContext;
-      if (!Context) throw new Error('Bu brauzerdə səs dəstəklənmir.');
-      audio ||= new Context();
-      await audio.resume();
-      sound=true;
-      playTone();
-    } else {
-      sound=false;
-      window.speechSynthesis?.cancel();
+  accountBar.replaceChildren(profile,soundButton(),iconButton(kiosk?'Kilidlə':'Çıxış',kiosk?'lock':'logout',logout));
+}
+
+function speak(message) {
+  if (!sound || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+  const voices=window.speechSynthesis.getVoices();
+  const voice=voices.find(item=>/^az/i.test(item.lang))
+    || voices.find(item=>/^tr/i.test(item.lang))
+    || voices.find(item=>item.default);
+  const utterance=new SpeechSynthesisUtterance(message);
+  if (voice) {
+    utterance.voice=voice;
+    utterance.lang=voice.lang;
+  }
+  window.speechSynthesis.speak(utterance);
+}
+
+function soundButton() {
+  const speaker=iconButton('Səsi aç','muted',()=>{
+    sound=!sound;
+    localPreference(soundKey,sound?'on':'off');
+    update();
+    if (!sound) window.speechSynthesis?.cancel();
+    else {
+      resumeAudio();
+      speak('Səs aktivdir.');
     }
+  });
+  function update() {
     speaker.replaceChildren(icon(sound?'volume':'muted'));
     speaker.title=sound?'Səsi bağla':'Səsi aç';
     speaker.setAttribute('aria-label',speaker.title);
     speaker.setAttribute('aria-pressed',String(sound));
-  });
-  speaker.replaceChildren(icon(sound?'volume':'muted'));
-  speaker.title=sound?'Səsi bağla':'Səsi aç';
-  speaker.setAttribute('aria-label',speaker.title);
-  speaker.setAttribute('aria-pressed',String(sound));
-  accountBar.replaceChildren(profile,speaker,iconButton(kiosk?'Kilidlə':'Çıxış',kiosk?'lock':'logout',logout));
+  }
+  update();
+  return speaker;
 }
+
+function resumeAudio() {
+  if (!sound) return;
+  const Context=window.AudioContext||window.webkitAudioContext;
+  if (Context) {
+    audio ||= new Context();
+    if (audio.state==='suspended') audio.resume().catch(()=>{});
+  }
+}
+document.addEventListener('pointerdown',resumeAudio,{passive:true});
+document.addEventListener('keydown',resumeAudio);
+
 function tick() {
   if (kiosk && state.session && Date.now() >= kioskDeadline()) {
     logout().then(()=>{ notice.textContent='Sessiya bağlandı. Növbəniz davam edir.'; }).catch(console.error);
@@ -1552,18 +1623,25 @@ function setup(data) {
   const roster=element('div');
   const staffSearch=field('staffSearch','Əməkdaş axtar','search',[],false);
   staff.append(staffSearch,roster);
+  const inactive=element('details',null,'setup-disclosure inactive-staff');
   const renderRoster=()=>{
     const query=staffSearch.querySelector('input').value.trim().toLocaleLowerCase('az');
     roster.replaceChildren();
   for (const active of [true,false]) {
     const rows=branchMembers.filter(m=>m.active===active&&labelMember(m).toLocaleLowerCase('az').includes(query));
-    roster.append(element('h3',(active?'Aktiv':'Deaktiv')+' · '+rows.length));
+    const heading=(active?'Aktiv':'Deaktiv')+' · '+rows.length;
+    const group=active?roster:inactive;
+    if (active) group.append(element('h3',heading));
+    else {
+      inactive.replaceChildren(element('summary',heading));
+      roster.append(inactive);
+    }
     if (rows.length) {
       const list=table(['Ad və soyad','Səlahiyyət','Şöbə'],rows.map(m=>[
         personButton(m,async()=>{state.staffMember=m.id;await render();}),title[m.access_role],byId(departments,m.department_id)?.name,
       ]));
       if (!active) list.classList.add('inactive-roster');
-      roster.append(list);
+      group.append(list);
     }
   }
   };
@@ -1590,12 +1668,24 @@ function setup(data) {
       ],async v=>{ await rpc('edit_member',{...v,member,department:v.department||null}); await refresh(); }));
       staffProfile.append(form('Giriş e-poçtunu dəyiş',[field('email','Yeni e-poçt','email')],
         async v=>{ await provision({...v,operation:'change_email',member}); await refresh('E-poçt Supabase Auth-da dəyişdirildi'); }));
-      staffProfile.append(form('Müvəqqəti şifrə təyin et',[field('password','Müvəqqəti şifrə · ən az 12 simvol','password')],
-        async v=>{await provision({...v,operation:'reset_password',member}); await refresh('Müvəqqəti şifrə təyin edildi');}));
+      const temporary=field('password','Müvəqqəti şifrə · ən az 12 simvol','password');
+      const temporaryInput=temporary.querySelector('input');
+      temporaryInput.autocomplete='new-password';
+      temporaryInput.minLength=12;
+      temporaryInput.readOnly=true;
+      temporaryInput.addEventListener('focus',()=>{
+        temporaryInput.value='';
+        temporaryInput.readOnly=false;
+      },{once:true});
+      staffProfile.append(form('Müvəqqəti şifrə təyin et',[temporary],async v=>{
+        if (v.password.length<12) throw new Error('Müvəqqəti şifrə ən az 12 simvol olmalıdır.');
+        await provision({...v,operation:'reset_password',member});
+        await refresh('Müvəqqəti şifrə təyin edildi');
+      }));
       const profileActions=element('div',null,'staff-profile-actions');
       if (selected.access_role==='worker') {
-        if (selected.active) profileActions.append(button('Üz qeydiyyatı üçün kod yarat',()=>showFaceEnrollmentCode(selected),'secondary'));
-        profileActions.append(button('Üz qeydiyyatını ləğv et',async()=>{
+        if (selected.active) profileActions.append(button('Üz kodu yarat',()=>showFaceEnrollmentCode(selected),'secondary'));
+        profileActions.append(button('Üzü ləğv et',async()=>{
           if (!await askConfirmation(selected.full_name+' üçün saxlanmış üz nümunəsi silinsin?')) return;
           await rpc('revoke_kiosk_face',{employee:member});
           notice.textContent='Üz qeydiyyatı ləğv edildi.';
@@ -1603,7 +1693,7 @@ function setup(data) {
       }
       profileActions.append(button(selected.active?'Deaktiv et':'Aktiv et',async()=>{
         await rpc('set_member_active',{member,enabled:!selected.active}); await refresh();
-      },'secondary'),button('Əməkdaşı siyahıdan sil',async()=>{
+      },'secondary'),button('Siyahıdan sil',async()=>{
         if (!await askConfirmation(selected.full_name+' siyahıdan silinsin? Əməliyyat tarixçəsi saxlanacaq.')) return;
         await rpc('archive_member',{member}); state.staffMember=''; await refresh('Əməkdaş silindi');
       },'danger'));
@@ -1765,6 +1855,59 @@ function setup(data) {
   return view();
 }
 
+const feedbackLabels={yes:'Bəli',neutral:'Orta',no:'Xeyr'};
+const feedbackDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Baku',year:'numeric',month:'2-digit',day:'2-digit'});
+
+function refreshFeedbackChart() {
+  if (state.page==='reports' && !document.hidden) app.querySelector('.feedback-change-chart')?.dispatchEvent(new Event('feedback-update'));
+}
+document.addEventListener('visibilitychange',refreshFeedbackChart);
+setInterval(()=>{if (!branchLiveConnected) refreshFeedbackChart();},30000);
+
+function drawFeedbackChart(plot,rows) {
+  const daily=new Map();
+  for (const row of rows) {
+    const parts=feedbackDay.formatToParts(new Date(row.created_at));
+    const key=['year','month','day'].map(part=>parts.find(item=>item.type===part).value).join('-');
+    if (!daily.has(key)) daily.set(key,{yes:0,neutral:0,no:0});
+    daily.get(key)[row.response]++;
+  }
+  plot.replaceChildren();
+  if (!daily.size) {
+    plot.append(element('p','Seçilmiş tarixlərdə müştəri rəyi yoxdur.'));
+    return;
+  }
+  const days=[...daily].sort(([a],[b])=>a.localeCompare(b)).slice(-14);
+  const total=values=>values.yes+values.neutral+values.no;
+  const max=Math.max(...days.map(([,values])=>total(values)));
+  const legend=element('div',null,'feedback-chart-legend');
+  for (const [key,label] of Object.entries(feedbackLabels)) {
+    legend.append(element('span',label,'feedback-series-'+key));
+  }
+  const chart=element('div',null,'feedback-chart-grid');
+  chart.style.setProperty('--chart-days',days.length);
+  const selected=element('p',null,'feedback-chart-selection');
+  for (const [day,values] of days) {
+    const summary=day+' · '+Object.entries(feedbackLabels).map(([key,label])=>label+' '+values[key]).join(' · ');
+    const column=element('button',null,'feedback-chart-column');
+    column.type='button';
+    column.setAttribute('aria-label',summary);
+    column.title=summary;
+    column.onclick=()=>{selected.textContent=summary;};
+    const track=element('span',null,'feedback-chart-track');
+    track.setAttribute('aria-hidden','true');
+    for (const key of Object.keys(feedbackLabels)) {
+      const segment=element('span',null,'feedback-series-'+key);
+      segment.style.height=100*values[key]/max+'%';
+      track.append(segment);
+    }
+    column.append(track,element('span',day.slice(5).split('-').reverse().join('.'),'feedback-chart-date'));
+    chart.append(column);
+  }
+  selected.setAttribute('aria-live','polite');
+  plot.append(legend,chart,selected);
+}
+
 async function reports(data) {
   const { branch, members } = data;
   const range = state.range || {};
@@ -1780,9 +1923,10 @@ async function reports(data) {
     }
     return q.order(column,{ascending:false}).limit(1000);
   };
-  const [allShifts,allTasks,feedback] = await Promise.all([
+  const readFeedback=()=>read('feedback',q=>filtered('created_at',q));
+  const [allShifts,allTasks,initialFeedback] = await Promise.all([
     read('shifts',q=>filtered('planned_start',q)),read('tasks',q=>filtered('available_at',q)),
-    read('feedback',q=>filtered('created_at',q)),
+    readFeedback(),
   ]);
   const shifts=scoped?allShifts.filter(s=>memberIds.includes(s.member_id)):allShifts;
   const tasks=scoped?allTasks.filter(t=>memberIds.includes(t.member_id)):allTasks;
@@ -1790,7 +1934,7 @@ async function reports(data) {
   const done=tasks.filter(t=>t.state==='done');
   const active=shifts.filter(s=>s.arrived_at&&!s.departed_at);
   const leave=shifts.filter(s=>s.on_leave);
-  const positive=feedback.filter(r=>r.response==='yes');
+  let feedback=initialFeedback;
   const detail = panel('Göstəricinin detalları',element('p','Baxmaq üçün göstəricini seçin.'));
   const quota = element('div',null,'metrics');
   const showShifts = rows => table(['Əməkdaş','Növbənin başlanğıcı','Faktiki giriş','Faktiki çıxış','Gecikmə səbəbi'],
@@ -1839,13 +1983,17 @@ async function reports(data) {
     control.setAttribute('aria-pressed','false');
     control.append(element('span',name),element('strong',value));
     quota.append(control);
+    return control;
   };
   metric('Gecikmə',percent(late.length,shifts.filter(s=>!s.on_leave&&s.planned_start<=new Date().toISOString()).length),()=>showShifts(late));
   metric('Tamamlanma',percent(done.length,tasks.length),()=>showTasks(tasks));
   metric('Aktiv növbə',active.length,()=>showShifts(active));
   metric('İcazə',leave.length,()=>showShifts(leave));
-  metric('Filial üzrə müştəri məmnuniyyəti',percent(positive.length,feedback.length),()=>table(['Rəy','Vaxt'],
-    feedback.map(row=>[{yes:'Bəli',neutral:'Orta',no:'Xeyr'}[row.response],date(row.created_at)])));
+  const feedbackView=()=>table(['Rəy','Vaxt'],
+    feedback.map(row=>[feedbackLabels[row.response],date(row.created_at)]));
+  const satisfaction=()=>percent(feedback.filter(row=>row.response==='yes').length,feedback.length);
+  const satisfactionMetric=metric('Filial üzrə müştəri məmnuniyyəti',satisfaction(),feedbackView);
+  satisfactionMetric.classList.add('report-satisfaction');
   const bonus=button('Bonus',async()=>{
     const rules=await read('bonus_rules',q=>q.eq('branch_id',branch).order('created_at',{ascending:false}));
     const company=byId(data.branches,branch)?.company_id;
@@ -1884,7 +2032,7 @@ async function reports(data) {
       detail.append(result);
     },'Namizədləri göstər'));
   });
-  const complaints=button('Müştəri şikayətləri',async()=>{
+  const complaints=button('Şikayətlər',async()=>{
     const cases=await read('feedback_cases',q=>q.eq('branch_id',branch).order('created_at',{ascending:false}));
     const labels={open:'Açıq',assigned:'Təyin edilib',resolved:'Həll edilib'};
     const people=options(members.filter(m=>m.branch_id===branch&&m.active&&!m.archived_at),labelMember);
@@ -1905,14 +2053,14 @@ async function reports(data) {
     detail.replaceChildren(element('h2','Müştəri şikayətləri'),
       ...(entries.length?entries:[element('p','Şikayət qeydi yoxdur')]));
   },'secondary');
-  const ticket = button('Müştəri rəy keçidi yarat',async()=>{
+  const ticket = button('Rəy keçidi',async()=>{
     const id=await rpc('issue_feedback_station',{branch});
     const a=element('a','Rəy ekranını aç'); a.href='./?feedback='+encodeURIComponent(id);
     a.target='_blank'; a.rel='noopener noreferrer';
     detail.replaceChildren(element('h2','Müştəri rəyi'),a);
   },'secondary');
   const comparison=members.some(m=>data.own.includes(m.id)&&m.access_role==='owner')?
-    button('Filialları müqayisə et',async()=>{
+    button('Müqayisə',async()=>{
       const rows=await rpc('store_branch_comparison',{
         period_start:range.from?azInput(range.from+'T00:00'):null,
         period_end:range.to?new Date(new Date(azInput(range.to+'T00:00')).getTime()+86400000).toISOString():null,
@@ -1938,11 +2086,37 @@ async function reports(data) {
     if(v.department&&v.member&&byId(members,v.member)?.department_id!==v.department) throw new Error('Əməkdaş seçilən şöbəyə aid deyil.');
     state.range=v; await render();
   },'Tarixləri tətbiq et'));
-  const reportActions=panel('Hesabat əməliyyatları',actions(bonus,ticket,complaints,...(comparison?[comparison]:[])));
+  const controls=actions(bonus,ticket,complaints,...(comparison?[comparison]:[]));
+  controls.classList.add('report-actions');
+  const reportActions=panel('Hesabat əməliyyatları',controls);
+  const chart=panel('Müştəri rəylərinin dəyişimi');
+  chart.classList.add('feedback-change-chart');
+  const plot=element('div',null,'feedback-chart-plot');
+  chart.append(plot);
+  drawFeedbackChart(plot,feedback);
+  let refreshTimer;
+  let revision=0;
+  chart.addEventListener('feedback-update',()=>{
+    clearTimeout(refreshTimer);
+    const request=++revision;
+    refreshTimer=setTimeout(async()=>{
+      try {
+        if (!chart.isConnected) return;
+        const rows=await readFeedback();
+        if (!chart.isConnected || request!==revision) return;
+        feedback=rows;
+        satisfactionMetric.querySelector('strong').textContent=satisfaction();
+        drawFeedbackChart(plot,feedback);
+      } catch (error) { console.warn('Feedback chart refresh',error.message); }
+    },450);
+  });
+  const sidebar=element('div',null,'reports-sidebar');
+  sidebar.append(chart,reportActions);
   quota.classList.add('report-metrics');
   detail.replaceChildren(element('h2','Tamamlanma'),showTasks(tasks));
   quota.children[1]?.setAttribute('aria-pressed','true');
-  return [quota,filters,columns(detail,reportActions)];
+  return [quota,filters,columns(detail,sidebar)];
+
 }
 
 async function workerHistory(data) {
@@ -2154,7 +2328,7 @@ async function renderPage() {
   else content.push(panel('Hesab filiala bağlanmayıb',element('p','Şirkət administratoruna müraciət edin.')));
   if (generation!==state.generation) return;
   show(...content);
-  if (!platform && branch && ['today','shifts','notifications','results','chain','handoffs','quality'].includes(state.page)) listenToBranch(branch);
+  if (!platform && branch && ['today','shifts','notifications','results','chain','handoffs','quality','reports'].includes(state.page)) listenToBranch(branch);
   else stopLive();
   tick();
 }
