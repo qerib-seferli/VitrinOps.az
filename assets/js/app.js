@@ -209,7 +209,7 @@ async function showFaceEnrollmentCode(worker) {
   openDialog(worker.full_name+' · Üz qeydiyyatı kodu',content);
 }
 
-async function scanKioskFace(target, mode, credentials = {}, dialog = null, worker = null) {
+async function scanKioskFace(target, mode, credentials = {}, dialog = null) {
   const view=element('div',null,'face-scan');
   const enrollment=dialog?.lastElementChild;
   if (enrollment) enrollment.after(view);
@@ -331,7 +331,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null, work
         state.session=session;
         state.deadline=Date.now()+idleMs;
         rememberKioskWorker(target.device, target.employee);
-        if (worker?.full_name) speak('Xoş gəlmisiniz, '+worker.full_name+'!');
+        void playVoiceClip('welcome');
 
         await go('today');
       } catch (error) {
@@ -355,7 +355,7 @@ async function scanKioskFace(target, mode, credentials = {}, dialog = null, work
 async function selectKioskWorker(target,worker) {
   const status=await kioskFace({...target,action:'status'});
   if (!status.enabled || !status.configured) throw new Error('Bu planşetdə üzlə giriş hələ aktiv deyil. Filial admininə müraciət edin.');
-  if (status.enrolled) return scanKioskFace(target,'login',{},null,worker);
+  if (status.enrolled) return scanKioskFace(target,'login');
   const codeField=field('code','Birdəfəlik qeydiyyat kodu');
   const codeInput=codeField.querySelector('input');
   codeInput.autocomplete='off';
@@ -535,6 +535,7 @@ async function logout() {
   state.session = null;
   accountBar.replaceChildren();
   avatarURLs.clear();
+  stopVoiceClip();
   window.speechSynthesis?.cancel();
   warned.clear();
   state.branch = '';
@@ -753,18 +754,55 @@ function showAccount(me,platform) {
   accountBar.replaceChildren(profile,soundButton(),iconButton(kiosk?'Kilidlə':'Çıxış',kiosk?'lock':'logout',logout));
 }
 
-function speak(message) {
-  if (!sound || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
-  const voices=window.speechSynthesis.getVoices();
-  const voice=voices.find(item=>/^az/i.test(item.lang))
-    || voices.find(item=>/^tr/i.test(item.lang))
-    || voices.find(item=>item.default);
-  const utterance=new SpeechSynthesisUtterance(message);
-  if (voice) {
-    utterance.voice=voice;
-    utterance.lang=voice.lang;
+const voiceClips={
+  welcome:new URL('../audio/welcome-az.mp3',import.meta.url),
+  enabled:new URL('../audio/sound-on-az.mp3',import.meta.url),
+};
+const decodedClips=new Map();
+let voiceSource;
+let voiceRequest=0;
+
+function stopVoiceClip() {
+  voiceRequest++;
+  if (voiceSource) {
+    voiceSource.stop();
+    voiceSource.disconnect();
+    voiceSource=undefined;
   }
-  window.speechSynthesis.speak(utterance);
+}
+
+async function playVoiceClip(name) {
+  if (!sound) return;
+  stopVoiceClip();
+  const request=voiceRequest;
+  try {
+    resumeAudio();
+    if (!audio) return;
+    if (!decodedClips.has(name)) {
+      decodedClips.set(name,fetch(voiceClips[name]).then(response=>{
+        if (!response.ok) throw new Error('Səs faylı yüklənmədi.');
+        return response.arrayBuffer();
+      }).then(bytes=>audio.decodeAudioData(bytes)).catch(error=>{
+        decodedClips.delete(name);
+        throw error;
+      }));
+    }
+    const buffer=await decodedClips.get(name);
+    if (!sound || voiceRequest!==request || audio.state!=='running') return;
+    const source=audio.createBufferSource();
+    source.buffer=buffer;
+    source.connect(audio.destination);
+    source.onended=()=>{
+      if (voiceSource===source) {
+        source.disconnect();
+        voiceSource=undefined;
+      }
+    };
+    source.start();
+    voiceSource=source;
+  } catch (error) {
+    console.warn('VitrinOps səsi səsləndirilmədi',error.message);
+  }
 }
 
 function soundButton() {
@@ -772,11 +810,10 @@ function soundButton() {
     sound=!sound;
     localPreference(soundKey,sound?'on':'off');
     update();
-    if (!sound) window.speechSynthesis?.cancel();
-    else {
-      resumeAudio();
-      speak('Səs aktivdir.');
-    }
+    if (!sound) {
+      stopVoiceClip();
+      window.speechSynthesis?.cancel();
+    } else void playVoiceClip('enabled');
   });
   function update() {
     speaker.replaceChildren(icon(sound?'volume':'muted'));
@@ -796,7 +833,7 @@ function resumeAudio() {
     if (audio.state==='suspended') audio.resume().catch(()=>{});
   }
 }
-document.addEventListener('pointerdown',resumeAudio,{passive:true});
+document.addEventListener('click',resumeAudio,{capture:true,passive:true});
 document.addEventListener('keydown',resumeAudio);
 
 function tick() {
