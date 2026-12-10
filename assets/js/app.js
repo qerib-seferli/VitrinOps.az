@@ -1,6 +1,6 @@
 import { addIcon, icon } from './ui.js?v=14';
 import { presets } from './work-presets.js?v=14';
-import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=25';
+import { client, kiosk, rpc, read, add, result, provision, uploadProof, uploadAvatar, prepareBranchLogo, kioskFace } from './api.js?v=26';
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('#nav');
@@ -413,19 +413,29 @@ function kioskPicker(screen,pair) {
     }
     host.replaceChildren(element('h2','Adınızı seçin.'),
       ...(rows.length?[search,choices]:[element('p','Bu filialda aktiv işçi yoxdur.')]));
-    if (rows.length) kioskFace({...pair,action:'avatars'}).then(data=>{
-      if (!choices.isConnected) return;
-      for (const [id,url] of Object.entries(data.avatars||{})) {
-        const picture=avatars.get(id);
-        if (picture && url) loadAvatarImage(picture,url);
-      }
-    }).catch(()=>{});
+    void fillKioskAvatars(choices,pair,avatars);
 
   }).catch(error=>{
     if (generation!==state.generation||!screen.isConnected) return;
     host.replaceChildren(element('p',error.message),button('Yenidən yoxla',async()=>login(),'secondary'));
   });
 
+}
+
+async function fillKioskAvatars(choices,pair,avatars) {
+  const ids=[...avatars.keys()];
+  for (let offset=0;offset<ids.length && choices.isConnected;offset+=10) {
+    try {
+      const data=await kioskFace({...pair,action:'avatars',employees:ids.slice(offset,offset+10)});
+      if (!choices.isConnected) return;
+      for (const [id,jpeg] of Object.entries(data.avatars||{})) {
+        const picture=avatars.get(id);
+        if (picture && typeof jpeg==='string' && jpeg.length<=134000 && /^[A-Za-z0-9+/]+={0,2}$/.test(jpeg)) {
+          loadAvatarImage(picture,'data:image/jpeg;base64,'+jpeg);
+        }
+      }
+    } catch (error) { console.warn('Planşet avatarları yüklənmədi',error.message); }
+  }
 }
 
 function login() {

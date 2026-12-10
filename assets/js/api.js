@@ -62,18 +62,6 @@ export async function kioskFace(values, signal) {
       error.details=data?.details;
       throw error;
     }
-    if (values.action==='avatars') {
-      const avatars={};
-      for (const [id,address] of Object.entries(data.avatars||{})) {
-        try {
-          const url=new URL(address,project);
-          if (url.pathname.startsWith('/storage/v1/object/sign/vo-avatars/') && url.searchParams.has('token')) {
-            avatars[id]=new URL(url.pathname+url.search,project).href;
-          }
-        } catch { /* An invalid image URL leaves the worker's initials visible. */ }
-      }
-      return {avatars};
-    }
     return data;
   } catch (error) {
     if (timedOut) throw new Error('Üz yoxlaması serverindən vaxtında cavab gəlmədi. Yenidən cəhd edin.');
