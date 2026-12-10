@@ -252,7 +252,8 @@ button.secondary {border-color:#a6cfc0}
 .week-table td>div {display:grid;gap:.4rem}
 .shift-edit {font-size:.85rem}
 .login-screen {width:min(100%,34rem)}
-.kiosk-login .login-screen {width:min(100%,48rem)}
+.kiosk-login .login-screen {width:min(100%,48rem);margin-block:0 2rem}
+.kiosk-login[data-mode=login] header nav:empty {display:none}
 body[data-mode=worker] .workspace-heading {background:linear-gradient(120deg,#006449,#008c63);color:white;padding:1rem 1.15rem;border-radius:15px}
 body[data-mode=worker] .workspace-heading p {color:#e4ffef}
 body[data-mode=worker] .workspace-heading h1 {font-size:clamp(1.5rem,5vw,2.1rem)}
@@ -412,26 +413,26 @@ select {appearance:none;padding-inline-end:2rem;background-image:linear-gradient
   justify-content: flex-start;
   gap: .45rem;
   min-width: 0;
-  padding: .55rem .3rem;
+  padding: .45rem;
   background: #fff;
   color: var(--navy);
   text-align: center;
 }
 .kiosk-roster .workspace-avatar {
-  width: min(100%, 5.2rem);
+  width: 100%;
   height: auto;
-  aspect-ratio: 3 / 4;
+  aspect-ratio: 5 / 4;
   margin: 0;
   border: 1px solid #c5e6dc;
   border-radius: 8px;
   background: #e5f7f1;
   font-size: clamp(1.05rem,4vw,1.8rem);
 }
+.kiosk-roster .workspace-avatar img {transform:scale(1.08)}
 .kiosk-worker-name {font-size: clamp(.72rem,2.5vw,.92rem);line-height: 1.25}
 #branch-brand .branch-logo {background: transparent;box-shadow: none;border: 0}
 #branch-brand .branch-logo img {border-radius: 0}
 @media(max-width:680px) {
-  .kiosk-login .login-screen {margin-block: 1rem 2rem}
   .kiosk-login .login-screen .panel {padding: .8rem}
   .kiosk-login .login-screen h1 {margin-bottom: .45rem}
   #branch-brand {justify-self: start;justify-content: flex-start;text-align: left}

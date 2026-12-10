@@ -153,6 +153,7 @@ function go(page) { state.page = page; return render(); }
 async function refresh(message = 'Saxlanıldı') { referenceReads.clear(); await render(); notice.textContent = message; }
 
 const deviceStorage='vitrinops:kiosk-device';
+const kioskAvatarCacheKey='vitrinops:kiosk-avatars:v1';
 let idleMs=120000;
 const kioskCountdown=element('span',null,'state-tag');
 function cameraCheck() {
@@ -173,7 +174,13 @@ if (kiosk && location.hash.startsWith('#pair=')) {
   const [device,device_secret]=location.hash.slice(6).split('.');
   history.replaceState(null,'',location.pathname+location.search);
   if (/^[0-9a-f-]{36}$/i.test(device||'')&&/^[a-f0-9]{64}$/.test(device_secret||'')) {
-    try { localStorage.setItem(deviceStorage,JSON.stringify({device,device_secret})); }
+    try {
+      const previous=pairedDevice();
+      if (previous?.device!==device || previous?.device_secret!==device_secret) {
+        localStorage.removeItem(kioskAvatarCacheKey);
+      }
+      localStorage.setItem(deviceStorage,JSON.stringify({device,device_secret}));
+    }
     catch { /* Browser blocks device storage. The usual sign-in stays available. */ }
   }
 }
@@ -422,18 +429,59 @@ function kioskPicker(screen,pair) {
 
 }
 
+const kioskAvatarLifetime=15*60*1000;
+const kioskAvatarMissLifetime=60*1000;
+
+function isKioskAvatar(jpeg) {
+  return typeof jpeg==='string' && jpeg.length<=134000 && /^[A-Za-z0-9+/]+={0,2}$/.test(jpeg);
+}
+
+function readKioskAvatarCache(device) {
+  try {
+    const saved=JSON.parse(localPreference(kioskAvatarCacheKey));
+    if (saved?.device===device && saved.entries && typeof saved.entries==='object') return saved.entries;
+  } catch { /* Use the network if stored data is unavailable. */ }
+  return {};
+}
+
+function saveKioskAvatarCache(device,entries) {
+  const recent=Object.entries(entries).sort(([,a],[,b])=>b.until-a.until);
+  const bounded={};
+  let remaining=1_800_000;
+  for (const [id,entry] of recent) {
+    const size=(entry.jpeg?.length||0)+100;
+    if (size>remaining) continue;
+    bounded[id]=entry;
+    remaining-=size;
+  }
+  localPreference(kioskAvatarCacheKey,JSON.stringify({device,entries:bounded}));
+}
+
 async function fillKioskAvatars(choices,pair,avatars) {
-  const ids=[...avatars.keys()];
-  for (let offset=0;offset<ids.length && choices.isConnected;offset+=10) {
+  const stored=readKioskAvatarCache(pair.device);
+  const entries={};
+  const missing=[];
+  const now=Date.now();
+  for (const [id,picture] of avatars) {
+    const entry=stored[id];
+    if (entry?.until>now && (entry.jpeg===null || isKioskAvatar(entry.jpeg))) {
+      entries[id]=entry;
+      if (entry.jpeg) loadAvatarImage(picture,'data:image/jpeg;base64,'+entry.jpeg);
+    } else missing.push(id);
+  }
+  if (Object.keys(stored).length!==Object.keys(entries).length) saveKioskAvatarCache(pair.device,entries);
+  for (let offset=0;offset<missing.length && choices.isConnected;offset+=10) {
+    const employees=missing.slice(offset,offset+10);
     try {
-      const data=await kioskFace({...pair,action:'avatars',employees:ids.slice(offset,offset+10)});
+      const data=await kioskFace({...pair,action:'avatars',employees});
       if (!choices.isConnected) return;
-      for (const [id,jpeg] of Object.entries(data.avatars||{})) {
-        const picture=avatars.get(id);
-        if (picture && typeof jpeg==='string' && jpeg.length<=134000 && /^[A-Za-z0-9+/]+={0,2}$/.test(jpeg)) {
-          loadAvatarImage(picture,'data:image/jpeg;base64,'+jpeg);
-        }
+      for (const id of employees) {
+        const received=data.avatars?.[id];
+        const jpeg=isKioskAvatar(received)?received:null;
+        entries[id]={jpeg,until:Date.now()+(jpeg?kioskAvatarLifetime:kioskAvatarMissLifetime)};
+        if (jpeg) loadAvatarImage(avatars.get(id),'data:image/jpeg;base64,'+jpeg);
       }
+      saveKioskAvatarCache(pair.device,entries);
     } catch (error) { console.warn('Planşet avatarları yüklənmədi',error.message); }
   }
 }
@@ -681,6 +729,8 @@ function showBranchBrand(branch) {
 }
 
 function showAccount(me,platform) {
+  const identity=JSON.stringify([state.session.user.id,me?.id,me?.full_name,me?.access_role,me?.avatar_path,platform]);
+  if (accountBar.firstElementChild?.dataset.accountIdentity===identity) return;
   const profile=me&&!kiosk?button('',()=>{
     const previous=me.avatar_path;
     openDialog('Profil şəkli',form('',[photoPicker('photo','Profil rəsmi',true)],async ({photo})=>{
@@ -699,6 +749,7 @@ function showAccount(me,platform) {
   }
   else profile.append(element('span',platform?'Sistem administratoru':state.session.user.email||'Hesab'));
   if (me&&!kiosk) profile.title='Profil şəklini dəyiş';
+  profile.dataset.accountIdentity=identity;
   accountBar.replaceChildren(profile,soundButton(),iconButton(kiosk?'Kilidlə':'Çıxış',kiosk?'lock':'logout',logout));
 }
 
@@ -1080,7 +1131,7 @@ function employeeWizard(profileFields, roleFields, submit) {
   }
   panes[0].append(...profileFields);
   panes[1].append(...roleFields);
-  panes[2].append(summary,element('p','Əməkdaş ilkin şifrəsini ilk girişdə yeniləyir. Ortaq planşetdə adı seçib şəxsi şifrəni yazır.'));
+  panes[2].append(summary,element('p','Əməkdaş şəxsi cihazda ilk giriş zamanı ilkin şifrəsini yeniləyir. Ortaq planşetdə giriş üçün admin əvvəlcə işçinin üz qeydiyyatını tamamlayır. Sonra işçi adını seçib kameraya baxır.'));
   const back=button('Geri',async()=>move(current-1),'secondary');
   const next=button('Davam et',async()=>{
     for (const control of panes[current].querySelectorAll('input,select')) {
